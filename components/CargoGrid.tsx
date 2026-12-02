@@ -37,7 +37,6 @@ import {
   stackLabelVariants,
   stackScu,
   stackStops,
-  stopTotals,
   takeTopBox,
   toppersOf,
   type Box,
@@ -50,8 +49,9 @@ import {
 } from "@/lib/cargoLayout";
 import { fitCell, hitCell, placeViewInBox, shipView, type PanelPos, type ShipView } from "@/lib/gridView";
 import { localRectToView, orderGridsForPacking, getShipLayout } from "@/lib/shipLayouts";
+import { MISSION_COLORS, buildCargoColors, cargoColor, colorKey, normalizeCommodity } from "@/lib/cargoColors";
 
-const COLORS = ["#4a9d7a", "#d4a84b", "#5b8fc7", "#c47a7a", "#8b7ab8", "#6ab09a"];
+const COLORS = MISSION_COLORS;
 const EMPTY = "#12161c";
 const LINE = "#1c222b";
 const GOLD = "#d4a84b";
@@ -152,9 +152,16 @@ export function CargoGrid() {
     const stopOrder: string[] = [];
     if (!selectedShip || !route) return { inputs, labels, stopOrder };
     const packing = buildPackingOrder(route.stops, missions, selectedShip.maxContainer);
+    const pickupDone = (p: { missionId: string; location: string }) =>
+      completedStops.includes(`${p.missionId}:pickup:${p.location}`);
     const legs = packing
-      .map((p) => ({ ...p, legKey: `${p.missionId}:pickup:${p.location}` }))
-      .filter((p) => completedStops.includes(p.legKey))
+      .map((p) => ({
+        ...p,
+        legKey: p.commodity
+          ? `${p.missionId}:pickup:${p.location}:${normalizeCommodity(p.commodity)}`
+          : `${p.missionId}:pickup:${p.location}`,
+      }))
+      .filter((p) => pickupDone(p))
       .map((p) => ({ ...p, onBoard: p.scu }));
 
     // Delivery stop per mission (first dropoff in route order), for colours and stacking.
@@ -179,16 +186,27 @@ export function CargoGrid() {
       }
     }
 
+    const dropFor = (missionId: string, commodity?: string) => {
+      const m = missions.find((x) => x.id === missionId);
+      const want = normalizeCommodity(commodity);
+      const drops = (m?.legs || []).filter((leg) => {
+        if (leg.type !== "dropoff") return false;
+        return !want || normalizeCommodity(leg.commodity) === want;
+      });
+      if (drops.length) return drops[0].location;
+      return dropOf.get(missionId) || m?.dropoff || "Delivery";
+    };
+
     for (const l of legs) {
       if (l.onBoard <= 0) continue;
-      const m = missions.find((x) => x.id === l.missionId);
-      const stop = dropOf.get(l.missionId) || m?.dropoff || "Delivery";
+      const stop = dropFor(l.missionId, l.commodity);
       inputs.push({
         legKey: l.legKey,
         missionId: l.missionId,
         stop,
         deliverOrder: l.deliverOrder,
         boxes: boxBreakdown(l.onBoard, l.containerSize),
+        commodity: l.commodity,
       });
       labels.set(l.legKey, `${l.commodity || "Cargo"} · ${l.location} → ${stop}`);
     }
@@ -217,13 +235,16 @@ export function CargoGrid() {
     [saved, inputs, packGrids]
   );
 
-  const stopColor = useMemo(() => {
-    const map = new Map<string, string>();
-    const stops = [...stopOrder];
-    for (const s of layout.stacks) for (const b of allBoxes(s)) if (!stops.includes(b.stop)) stops.push(b.stop);
-    stops.forEach((s, i) => map.set(s, COLORS[i % COLORS.length]));
-    return map;
-  }, [stopOrder, layout]);
+  const boxCommodity = (b: Box) => b.commodity ?? inputs.find((i) => i.legKey === b.legKey)?.commodity;
+
+  const cargoColors = useMemo(() => {
+    const entries: { missionId: string; commodity?: string }[] = [];
+    for (const inp of inputs) entries.push({ missionId: inp.missionId, commodity: inp.commodity });
+    for (const s of layout.stacks) for (const b of allBoxes(s)) entries.push({ missionId: b.missionId, commodity: boxCommodity(b) });
+    return buildCargoColors(missions.map((m) => m.id), entries);
+  }, [missions, inputs, layout]);
+
+  const colorOf = (b: Box) => cargoColor(cargoColors, b.missionId, boxCommodity(b));
 
   const commit = useCallback(
     (r: Result, removed: Box[] = []) => {
@@ -297,7 +318,7 @@ export function CargoGrid() {
       const p = panelOf(s.gridId);
       if (!p) continue;
       const dragging = drag?.moved && drag.stackId === s.id;
-      drawStack(ctx, p, s, cell, stopColor, loadAtNose, {
+      drawStack(ctx, p, s, cell, colorOf, loadAtNose, {
         selected: s.id === selected,
         dim: dragging && !drag.topOnly,
         mergeTarget: !!drag?.moved && drag.over === s.id && drag.valid,
@@ -329,7 +350,7 @@ export function CargoGrid() {
         ctx.strokeRect(pr.x + 1, pr.y + 1, pr.w - 2, pr.h - 2);
       }
     }
-  }, [view, cell, layout, grids, stopColor, selected, drag, loadAtNose, panelOf]);
+  }, [view, cell, layout, grids, cargoColors, selected, drag, loadAtNose, panelOf]);
 
   // ---------- pointer interaction ----------
   const pointerCell = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -399,15 +420,22 @@ export function CargoGrid() {
     if (!hit || !s) return setHover(hit ? "Empty" : "");
     const g = grids.find((q) => q.id === s.gridId)!;
     const extras = allBoxes(s).filter((b) => b.extra).length;
-    const stops = stackStops(s);
     const ones = toppersOf(s).reduce((n, t) => n + t.boxes.length, 0);
     const at = toppersOf(s).find((t) => t.dx === hit.x - s.x && t.dy === hit.y - s.y);
+    const seen: string[] = [];
+    const lines: string[] = [];
+    for (const b of allBoxes(s)) {
+      const k = colorKey(b.missionId, boxCommodity(b));
+      if (seen.includes(k)) continue;
+      seen.push(k);
+      lines.push(labels.get(b.legKey) || `${normalizeCommodity(boxCommodity(b)) || "Cargo"} → ${b.stop}`);
+    }
     setHover(
       `${formatComposition(stackComposition(s))} = ${stackScu(s)} SCU · ${stackHeightCells(s)}/${g.height} high` +
         (ones ? ` · ${ones}×1 on top` : "") +
         (at ? ` · this cell: ${at.boxes.length}×1` : "") +
         (extras ? ` · ${extras} extra` : "") +
-        `\n${stops.map((st) => labels.get(allBoxes(s).find((b) => b.stop === st)!.legKey) || st).join(" · ")}`
+        `\n${lines.join(" · ")}`
     );
   };
 
@@ -457,7 +485,60 @@ export function CargoGrid() {
   const onBoardScu = layoutTotal(layout);
   const capacity = selectedShip.scu;
   const warnings = layoutWarnings(layout, inputs);
-  const perStop = stopTotals(layout);
+  const cargoLegend = (() => {
+    const missionLabel = (id: string) => {
+      const m = missions.find((x) => x.id === id);
+      return m ? `${m.pickup} → ${m.dropoff}` : "Mission";
+    };
+    type Row = { key: string; color: string; missionId: string; missionLabel: string; commodity: string; dests: string[]; scu: number };
+    const rows: Row[] = [];
+    const index = new Map<string, Row>();
+    const add = (b: Box) => {
+      const commodity = normalizeCommodity(boxCommodity(b));
+      const key = colorKey(b.missionId, commodity);
+      let row = index.get(key);
+      if (!row) {
+        row = { key, color: colorOf(b), missionId: b.missionId, missionLabel: missionLabel(b.missionId), commodity, dests: [], scu: 0 };
+        index.set(key, row);
+        rows.push(row);
+      }
+      row.scu += b.size;
+      if (b.stop && !row.dests.includes(b.stop)) row.dests.push(b.stop);
+    };
+    for (const st of layout.stacks) for (const b of allBoxes(st)) add(b);
+    const order = missions.map((m) => m.id);
+    for (const row of rows) {
+      const m = missions.find((x) => x.id === row.missionId);
+      const want = row.commodity;
+      const fromLegs = (m?.legs || [])
+        .filter((leg) => leg.type === "dropoff" && (!want || normalizeCommodity(leg.commodity) === want))
+        .map((leg) => leg.location);
+      const dests: string[] = [];
+      for (const d of [...fromLegs, ...row.dests]) if (d && !dests.includes(d)) dests.push(d);
+      row.dests = dests;
+    }
+    rows.sort((a, b) => {
+      const ia = order.indexOf(a.missionId);
+      const ib = order.indexOf(b.missionId);
+      if (ia !== ib) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+      return 0;
+    });
+    return rows;
+  })();
+
+  const uniqueCargo = (s: Stack) => {
+    const out: { key: string; color: string; title: string }[] = [];
+    const seen: string[] = [];
+    for (const b of allBoxes(s)) {
+      const key = colorKey(b.missionId, boxCommodity(b));
+      if (seen.includes(key)) continue;
+      seen.push(key);
+      const name = normalizeCommodity(boxCommodity(b)) || "Cargo";
+      out.push({ key, color: colorOf(b), title: `${name} → ${b.stop}` });
+    }
+    return out;
+  };
+
   const selGrid = selStack ? grids.find((g) => g.id === selStack.gridId) : null;
   const btn = "px-2 py-0.5 rounded border border-elevated text-accent/70 hover:text-accent hover:border-gold/60 disabled:opacity-30 disabled:hover:text-accent/70";
 
@@ -536,8 +617,8 @@ export function CargoGrid() {
       {selStack && selGrid && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] rounded border border-gold/30 bg-ink/40 px-2 py-1.5">
           <span className="flex items-center gap-0.5">
-            {stackStops(selStack).map((st) => (
-              <span key={st} className="w-2.5 h-2.5 rounded-sm" style={{ background: stopColor.get(st) }} title={st} />
+            {uniqueCargo(selStack).map((row) => (
+              <span key={row.key} className="w-2.5 h-2.5 rounded-sm" style={{ background: row.color }} title={row.title} />
             ))}
           </span>
           <span className="text-accent/80 tabular-nums">
@@ -597,13 +678,17 @@ export function CargoGrid() {
       {approximate && (
         <p className="mt-1 text-[10px] text-accent/40">No grid data for this ship yet: one approximate hold, 4 cells high.</p>
       )}
-      {perStop.size > 0 && (
-        <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
-          {Array.from(perStop.entries()).map(([stop, scu]) => (
-            <span key={stop} className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm" style={{ background: stopColor.get(stop) }} />
-              <span className="text-accent/70">→ {stop.slice(0, 24)}</span>
-              <span className="text-accent/40 tabular-nums">{scu} SCU</span>
+      {cargoLegend.length > 0 && (
+        <div className="mt-3 flex flex-col gap-1 text-[10px]">
+          {cargoLegend.map((row) => (
+            <span key={row.key} className="flex items-center gap-1.5 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: row.color }} />
+              <span className="text-accent/70 truncate">
+                {row.missionLabel}
+                {row.commodity ? ` · ${row.commodity}` : ""}
+                {row.dests.length ? ` → ${row.dests.join(", ")}` : ""}
+              </span>
+              <span className="text-accent/40 tabular-nums shrink-0">{row.scu} SCU</span>
             </span>
           ))}
         </div>
@@ -699,7 +784,7 @@ function drawStack(
   p: PanelPos,
   s: Stack,
   c: number,
-  colors: Map<string, string>,
+  colorOf: (b: Box) => string,
   loadAtNose: boolean,
   o: { selected: boolean; dim?: boolean; mergeTarget: boolean }
 ) {
@@ -714,9 +799,9 @@ function drawStack(
   const frac = Math.min(1, used / p.grid.height);
 
   ctx.globalAlpha = o.dim ? 0.35 : 1;
-  const stops = stackStops(s);
-  if (stops.length <= 1) {
-    ctx.fillStyle = colors.get(s.boxes[0]?.stop) || COLORS[0];
+  const colorKeys = new Set(allBoxes(s).map((b) => colorOf(b)));
+  if (colorKeys.size <= 1) {
+    ctx.fillStyle = (s.boxes[0] && colorOf(s.boxes[0])) || COLORS[0];
     ctx.fillRect(x, y, w, h);
   } else {
     let yCursor = y + h;
@@ -724,7 +809,7 @@ function drawStack(
     for (const b of s.boxes) {
       const bh = (boxHeight(b.size) / baseH) * h;
       yCursor -= bh;
-      ctx.fillStyle = colors.get(b.stop) || COLORS[0];
+      ctx.fillStyle = colorOf(b) || COLORS[0];
       ctx.fillRect(x, yCursor, w, bh + 0.5);
     }
   }
@@ -810,7 +895,7 @@ function drawStack(
     const oy = pr.y + (pr.h - side) / 2;
     const top = t.boxes[t.boxes.length - 1];
     ctx.globalAlpha = o.dim ? 0.35 : 1;
-    ctx.fillStyle = colors.get(top.stop) || COLORS[0];
+    ctx.fillStyle = colorOf(top) || COLORS[0];
     ctx.fillRect(ox, oy, side, side);
     ctx.fillStyle = `rgba(0,0,0,${0.2 + 0.15 * Math.min(3, t.boxes.length - 1)})`;
     ctx.fillRect(ox, oy, side, side);

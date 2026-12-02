@@ -37,7 +37,8 @@ export type Box = {
   size: BoxSize;
   legKey: string; // pickup leg (`${missionId}:pickup:${location}`) the box belongs to
   missionId: string;
-  stop: string; // delivery stop (colour + auto-stacking key)
+  stop: string; // delivery stop (auto-stacking key)
+  commodity?: string; // cargo type; missing means one type for the mission
   extra?: boolean; // added by hand (spare / extra pickup), not in the mission's box split
 };
 
@@ -64,6 +65,7 @@ export type PackInput = {
   stop: string;
   deliverOrder: number; // 1 = delivered first (ends up nearest the door)
   boxes: BoxCount[];
+  commodity?: string;
 };
 
 export type Result = { ok: true; layout: Layout; stackId?: string } | { ok: false; layout: Layout; reason: string };
@@ -384,7 +386,7 @@ export function boxesFor(input: PackInput): Box[] {
   const sorted = [...input.boxes].sort((a, b) => b.size - a.size);
   for (const b of sorted) {
     for (let n = 0; n < b.count; n++) {
-      out.push({ id: `${input.legKey}#${b.size}#${n}`, size: b.size, legKey: input.legKey, missionId: input.missionId, stop: input.stop });
+      out.push({ id: `${input.legKey}#${b.size}#${n}`, size: b.size, legKey: input.legKey, missionId: input.missionId, stop: input.stop, commodity: input.commodity });
     }
   }
   return out;
@@ -747,7 +749,7 @@ export function addExtraBox(
   const add = size ?? s.boxes[s.boxes.length - 1].size;
   if (!canAddSize(s, add, grids)) return fail(layout, "Stack is at the height limit");
   const top = s.boxes[s.boxes.length - 1];
-  const extra: Box = { id: makeId("x"), size: add, legKey: top.legKey, missionId: top.missionId, stop: top.stop, extra: true };
+  const extra: Box = { id: makeId("x"), size: add, legKey: top.legKey, missionId: top.missionId, stop: top.stop, commodity: top.commodity, extra: true };
   if (add === 1 && s.size !== 1) {
     const cell = findTopperCell(s, grids, 1);
     if (!cell) return fail(layout, "Stack is at the height limit");
