@@ -15,6 +15,7 @@ import { useHaulerStore, type Mission } from "@/lib/store";
 import { planRoute } from "@/lib/optimizer";
 import { STANDARD_CONTAINERS } from "@/lib/containers";
 import { LocationSelect } from "@/components/LocationSelect";
+import { NyxGatewayFixToggle } from "@/components/NyxGatewayFixToggle";
 import { setLegLocation, summarizeLegs, stopsWithoutPlace } from "@/lib/missionEdit";
 
 function remainingMinutes(m: Mission): number | null {
@@ -72,22 +73,27 @@ export default function Home() {
 
   return (
     <main className="container mx-auto px-4 py-6 max-w-7xl">
-      <header className="mb-5 flex items-end justify-between">
+      <header className="mb-5 grid grid-cols-[1fr_auto_1fr] items-end gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-gold">SC Hauler Planner</h1>
           <p className="text-xs text-accent/40 mt-0.5">Stack contracts · optimize routes · maximize aUEC/hour</p>
         </div>
-        {progress.total > 0 && (
-          <div className="w-48">
-            <div className="flex justify-between text-[10px] text-accent/40 mb-1">
-              <span>Run</span>
-              <span>{progress.done}/{progress.total} · {pct}%</span>
+        <div className="justify-self-center self-center">
+          <NyxGatewayFixToggle />
+        </div>
+        <div className="justify-self-end">
+          {progress.total > 0 && (
+            <div className="w-48">
+              <div className="flex justify-between text-[10px] text-accent/40 mb-1">
+                <span>Run</span>
+                <span>{progress.done}/{progress.total} · {pct}%</span>
+              </div>
+              <div className="h-1 rounded-full bg-ink overflow-hidden">
+                <div className="h-full bg-gradient-to-r from-sage to-gold transition-all duration-300" style={{ width: `${pct}%` }} />
+              </div>
             </div>
-            <div className="h-1 rounded-full bg-ink overflow-hidden">
-              <div className="h-full bg-gradient-to-r from-sage to-gold transition-all duration-300" style={{ width: `${pct}%` }} />
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </header>
 
       <div className="grid gap-4 lg:grid-cols-12">
@@ -213,6 +219,14 @@ export default function Home() {
                         ariaLabel={`Place ${l.type === "pickup" ? "pickup" : "delivery"} ${i + 1}`}
                         className="flex-1 min-w-0"
                       />
+                      {l.autoFixed && (
+                        <span
+                          className="shrink-0 rounded px-1 py-0.5 text-[9px] uppercase tracking-wide text-gold/90 bg-gold/10 border border-gold/30"
+                          title="Filled in by the Nyx Gateway fix. Change the place if it is wrong."
+                        >
+                          auto-fixed
+                        </span>
+                      )}
                       <input
                         type="number"
                         min={0}

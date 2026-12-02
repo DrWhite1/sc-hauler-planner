@@ -44,7 +44,8 @@ export const LOCATIONS: Location[] = [
   { name: "MIC-L4 Red Crossroads", externalPort: false },
   { name: "MIC-L5 Modern Icarus", externalPort: false },
 
-  // Gateways (the Stanton-side gateways and Stanton Gateway in Pyro have cargo decks)
+  // Gateways (the Stanton-side gateways and Stanton Gateway in Pyro have cargo decks;
+  // Nyx-side gateways and Nyx Gateway in Pyro do not)
   { name: "Pyro Gateway", externalPort: true },
   { name: "Nyx Gateway", externalPort: true },
   { name: "Terra Gateway", externalPort: true },
@@ -52,6 +53,7 @@ export const LOCATIONS: Location[] = [
   { name: "Stanton Gateway (Pyro)", externalPort: true, system: "Pyro" },
   { name: "Nyx Gateway (Pyro)", externalPort: false, system: "Pyro" },
   { name: "Stanton Gateway (Nyx)", externalPort: false, system: "Nyx" },
+  { name: "Pyro Gateway (Nyx)", externalPort: false, system: "Nyx" }, // UEX 4.10.3: no loading dock
 
   // Pyro stations (Ruin, Checkmate, Orbituary, Gaslight and Megumi have cargo decks;
   // Rat's Nest is at Pyro V L5 and has a freight elevator but no cargo deck)

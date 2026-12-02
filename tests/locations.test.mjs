@@ -9,7 +9,7 @@ for (const name of [
 ]) {
   assert.equal(hasExternalPort(name), true, name);
 }
-for (const name of ["Baijini Point", "Security Post Kareah", "Sakura Sun Goldenrod Workcenter", "MIC-L5 Modern Icarus", "Patch City", "Nyx Gateway (Pyro)", "Lorville", "Grim HEX"]) {
+for (const name of ["Baijini Point", "Security Post Kareah", "Sakura Sun Goldenrod Workcenter", "MIC-L5 Modern Icarus", "Patch City", "Nyx Gateway (Pyro)", "Pyro Gateway (Nyx)", "Lorville", "Grim HEX"]) {
   assert.equal(hasExternalPort(name), false, name);
 }
 

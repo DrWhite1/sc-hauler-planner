@@ -31,6 +31,7 @@ test("options include Nyx Gateway (Stanton side) and Nyx Gateway (Pyro)", () => 
   const by = Object.fromEntries(groups.map((g) => [g.system, g.options.map((o) => o.name)]));
   assert.ok(by.Stanton.includes("Nyx Gateway"));
   assert.ok(by.Pyro.includes("Nyx Gateway (Pyro)"));
+  assert.ok(by.Nyx.includes("Pyro Gateway (Nyx)"));
 });
 
 test("options include Rat's Nest in Pyro", () => {

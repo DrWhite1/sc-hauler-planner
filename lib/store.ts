@@ -8,6 +8,7 @@ export type Leg = {
   scu: number;
   commodity?: string;
   scuEstimated?: boolean; // even split of a delivery over several pickups (amount not stated)
+  autoFixed?: boolean; // optional Nyx Gateway (Pyro) OCR workaround
 };
 
 export type Mission = {
@@ -39,6 +40,9 @@ type State = {
   voiceCommands: VoiceCommand[];
   gridFit: boolean; // cargo grid: true = fit to window, false = actual size (scroll)
   setGridFit: (fit: boolean) => void;
+  // Opt-in workaround for the 4.x Pyro contract bug that hides Nyx Gateway. Default off.
+  nyxGatewayFix: boolean;
+  setNyxGatewayFix: (on: boolean) => void;
   setShip: (ship: Ship | null) => void;
   setCurrentLocation: (loc: string) => void;
   addMission: (mission: Omit<Mission, "id">) => void;
@@ -75,6 +79,8 @@ export const useHaulerStore = create<State>()(
       voiceCommands: defaultVoice,
       gridFit: true,
       setGridFit: (fit) => set({ gridFit: fit }),
+      nyxGatewayFix: false,
+      setNyxGatewayFix: (on) => set({ nyxGatewayFix: on }),
       setShip: (ship) => set({ selectedShip: ship }),
       setCurrentLocation: (loc) => set({ currentLocation: loc }),
       addMission: (mission) =>

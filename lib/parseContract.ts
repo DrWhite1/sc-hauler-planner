@@ -7,6 +7,7 @@ export type Leg = {
   scu: number;
   commodity?: string;
   scuEstimated?: boolean; // amount not stated by the contract (one delivery, several pickups)
+  autoFixed?: boolean; // set by the optional Nyx Gateway (Pyro) OCR workaround
 };
 
 // Locations that are not in lib/locations.ts but show up in contracts.
@@ -207,7 +208,7 @@ export function voteMaxContainerSize(reads: { maxContainerSize?: number }[]): nu
   return ranked[0][0];
 }
 
-export type Delivery = { commodity: string; location: string; scu: number; locationRaw?: string };
+export type Delivery = { commodity: string; location: string; scu: number; locationRaw?: string; autoFixed?: boolean };
 export type Collection = {
   commodity: string;
   location: string;
@@ -216,6 +217,7 @@ export type Collection = {
   // true when several pickups feed one delivery: the contract only states the delivered total,
   // so the amount per pickup is an even split of it (same convention as the pre-parser app).
   scuEstimated?: boolean;
+  autoFixed?: boolean;
 };
 
 // Split a delivered total over n pickups as evenly as possible; the parts always add up.
@@ -758,7 +760,14 @@ export function legsWithUnplaced(r: ParsedContract): Leg[] {
       scu: c.scu,
       commodity: c.commodity,
       ...(c.scuEstimated ? { scuEstimated: true } : {}),
+      ...(c.autoFixed ? { autoFixed: true } : {}),
     })),
-    ...r.delivers.map((d) => ({ type: "dropoff" as const, location: d.location, scu: d.scu, commodity: d.commodity })),
+    ...r.delivers.map((d) => ({
+      type: "dropoff" as const,
+      location: d.location,
+      scu: d.scu,
+      commodity: d.commodity,
+      ...(d.autoFixed ? { autoFixed: true } : {}),
+    })),
   ];
 }
