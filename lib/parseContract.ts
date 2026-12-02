@@ -67,11 +67,16 @@ function stripListNoise(s: string): string {
 
 export type LocationMatch = { name: string; raw: string; listed?: boolean };
 
+// Drop apostrophes so "Rats Nest" / "Rat’s Nest" match "Rat's Nest".
+function foldMarks(s: string): string {
+  return s.replace(/[\u2018\u2019\u02BC`'′]/g, "");
+}
+
 function buildKeys(known: string[]): [string, string][] {
   const keys: [string, string][] = [];
-  for (const [k, v] of Object.entries(LOCATION_ALIASES)) keys.push([k, v]);
+  for (const [k, v] of Object.entries(LOCATION_ALIASES)) keys.push([foldMarks(k), v]);
   for (const n of known) {
-    const lower = n.toLowerCase();
+    const lower = foldMarks(n.toLowerCase());
     if (lower.length >= 4) keys.push([lower, n]);
     const m = lower.match(/^([a-z]{3}-l[1-5])\s+(.+)$/);
     if (m) {
@@ -105,9 +110,9 @@ export function matchLocation(windowText: string, known: string[] = []): Locatio
   if (!/[a-z]{3}/i.test(stripListNoise(first))) return matchLocationFlat(windowText.replace(/\n/g, " "), known);
   const onLine = matchLocationFlat(first, known);
   if (onLine.name && onLine.listed !== false) return onLine;
-  const head = stripListNoise(first).toLowerCase().replace(/[.,;:]+$/, "").trim();
+  const head = foldMarks(stripListNoise(first).toLowerCase().replace(/[.,;:]+$/, "").trim());
   if (head.length >= 6) {
-    const wrapped = known.filter((k) => k.toLowerCase().startsWith(head + " "));
+    const wrapped = known.filter((k) => foldMarks(k.toLowerCase()).startsWith(head + " "));
     if (wrapped.length === 1) return { name: wrapped[0], raw: stripListNoise(first).trim() };
   }
   return onLine;
@@ -115,7 +120,7 @@ export function matchLocation(windowText: string, known: string[] = []): Locatio
 
 function matchLocationFlat(windowText: string, known: string[] = []): LocationMatch {
   const cleaned = stripListNoise(windowText);
-  const lower = normalizeLCodes(cleaned.toLowerCase());
+  const lower = foldMarks(normalizeLCodes(cleaned.toLowerCase()));
   const raw = cleaned.replace(/-\s+(?=[0-9A-Za-z])/g, "-").split(/\.(?:\s|$)|\s+on\s+/i)[0].trim().replace(/\.$/, "").slice(0, 50);
   // "ArcCorp Mining Area 141": the number is part of the name.
   const arc = /arc\s*corp\s+mining\s+are[a-z]\s+([0-9OoIl]{2,3})/i.exec(cleaned);
