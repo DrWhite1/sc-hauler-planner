@@ -8,26 +8,36 @@ import { boxBreakdown } from "@/lib/containers";
 import {
   addExtraBox,
   autoPack,
+  boxHeight,
+  boxesHeight,
+  canAddSize,
   canPlace,
   canStackOn,
+  extractBoxOfSize,
   extractBoxes,
   footprint,
+  formatComposition,
   gridTotals,
   layoutTotal,
   layoutWarnings,
-  maxStack,
   mergeStacks,
+  migrateSavedLayout,
   moveStack,
   moveTopBox,
   reconcile,
   rotateStack,
   shipGrids,
+  sizesOfFootprint,
   stackAt,
+  stackComposition,
   stackHeightCells,
+  stackLabelVariants,
   stackScu,
+  stackStops,
   stopTotals,
   takeTopBox,
   type Box,
+  type BoxSize,
   type Grid,
   type Layout,
   type PackInput,
@@ -111,6 +121,7 @@ export function CargoGrid() {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [msg, setMsg] = useState<string>("");
   const [extractN, setExtractN] = useState(1);
+  const [pickSize, setPickSize] = useState<BoxSize>(8);
 
   const route = useMemo(
     () => (missions.length > 0 && selectedShip ? planRoute(missions, selectedShip, currentLocation) : null),
@@ -177,7 +188,7 @@ export function CargoGrid() {
     () => (selectedShip ? `${selectedShip.id}|${missions.map((m) => m.id).sort().join(",")}` : ""),
     [selectedShip, missions]
   );
-  const saved = runKey ? cargoLayouts[runKey] : undefined;
+  const saved = runKey ? migrateSavedLayout(cargoLayouts[runKey]) ?? undefined : undefined;
 
   const layout: Layout = useMemo(
     () => (saved ? reconcile(saved.stacks, inputs, grids, saved.removed, doorRight) : autoPack(inputs, grids, doorRight)),
@@ -224,6 +235,9 @@ export function CargoGrid() {
     if (selected && !selStack) setSelected(null);
   }, [selected, selStack]);
   useEffect(() => {
+    if (selStack) setPickSize(selStack.boxes[selStack.boxes.length - 1].size);
+  }, [selected]);
+  useEffect(() => {
     if (!msg) return;
     const t = setTimeout(() => setMsg(""), 4000);
     return () => clearTimeout(t);
@@ -250,7 +264,7 @@ export function CargoGrid() {
       const p = panelOf(s.gridId);
       if (!p) continue;
       const dragging = drag?.moved && drag.stackId === s.id;
-      drawStack(ctx, p, s, cell, stopColor.get(s.boxes[0]?.stop) || COLORS[0], {
+      drawStack(ctx, p, s, cell, stopColor, {
         selected: s.id === selected,
         dim: dragging && !drag.topOnly,
         mergeTarget: !!drag?.moved && drag.over === s.id && drag.valid,
@@ -284,17 +298,18 @@ export function CargoGrid() {
     const src = layout.stacks.find((s) => s.id === d.stackId);
     if (!src || !hit) return { ...d, target: null, over: null, valid: false, hit: null };
     const under = stackAt(layout.stacks, hit.gridId, hit.x, hit.y);
-    const moving = d.topOnly ? 1 : src.boxes.length;
+    const moving = d.topOnly ? src.boxes.slice(-1) : src.boxes;
+    const moveSize = moving[0].size;
     if (under && under.id !== src.id) {
-      return { ...d, hit, target: hit, over: under.id, valid: canStackOn(under, src.size, moving, grids) };
+      return { ...d, hit, target: hit, over: under.id, valid: canStackOn(under, moving, grids) };
     }
-    const f = footprint(src.size, d.rot);
+    const f = footprint(moveSize, d.rot);
     const offX = Math.min(d.offX, f.w - 1);
     const offY = Math.min(d.offY, f.h - 1);
     const g = grids.find((q) => q.id === hit.gridId)!;
     const target = { gridId: hit.gridId, x: hit.x - offX, y: hit.y - offY };
     const ignore = d.topOnly ? [] : [src.id];
-    const valid = canPlace(layout.stacks, g, src.size, target.x, target.y, d.rot, ignore) && moving <= maxStack(src.size, g);
+    const valid = canPlace(layout.stacks, g, moveSize, target.x, target.y, d.rot, ignore) && boxesHeight(moving) <= g.height;
     return { ...d, hit, target, over: null, valid };
   };
 
@@ -331,10 +346,11 @@ export function CargoGrid() {
     if (!s) return setHover(hit ? "Empty" : "");
     const g = grids.find((q) => q.id === s.gridId)!;
     const extras = s.boxes.filter((b) => b.extra).length;
+    const stops = stackStops(s);
     setHover(
-      `${s.size} SCU × ${s.boxes.length} = ${stackScu(s)} SCU · ${stackHeightCells(s)}/${g.height} high` +
+      `${formatComposition(stackComposition(s))} = ${stackScu(s)} SCU · ${stackHeightCells(s)}/${g.height} high` +
         (extras ? ` · ${extras} extra` : "") +
-        `\n${labels.get(s.boxes[0].legKey) || s.boxes[0].stop}`
+        `\n${stops.map((st) => labels.get(s.boxes.find((b) => b.stop === st)!.legKey) || st).join(" · ")}`
     );
   };
 
@@ -458,16 +474,36 @@ export function CargoGrid() {
 
       {selStack && selGrid && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] rounded border border-gold/30 bg-ink/40 px-2 py-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm" style={{ background: stopColor.get(selStack.boxes[0].stop) }} />
-          <span className="text-accent/80 tabular-nums">
-            {selStack.size} SCU × {selStack.boxes.length} · {stackHeightCells(selStack)}/{selGrid.height} high · {selGrid.label}
+          <span className="flex items-center gap-0.5">
+            {stackStops(selStack).map((st) => (
+              <span key={st} className="w-2.5 h-2.5 rounded-sm" style={{ background: stopColor.get(st) }} title={st} />
+            ))}
           </span>
-          <span className="text-accent/40 truncate max-w-[14rem]">{labels.get(selStack.boxes[0].legKey) || selStack.boxes[0].stop}</span>
+          <span className="text-accent/80 tabular-nums">
+            {formatComposition(stackComposition(selStack))} = {stackScu(selStack)} SCU · {stackHeightCells(selStack)}/{selGrid.height} high · {selGrid.label}
+          </span>
+          <span className="text-accent/40 truncate max-w-[14rem]">
+            {stackStops(selStack).map((st) => labels.get(selStack.boxes.find((b) => b.stop === st)!.legKey) || st).join(" · ")}
+          </span>
           <span className="flex-1" />
-          <button type="button" className={btn} title="Count an extra box of this size (spare / extra pickup)" disabled={!canStackOn(selStack, selStack.size, 1, grids)} onClick={() => commit(addExtraBox(layout, grids, selStack.id))}>
+          <span className="inline-flex rounded border border-elevated overflow-hidden" role="group" aria-label="Box size">
+            {sizesOfFootprint(selStack.size).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                className={`px-1.5 py-0.5 tabular-nums ${pickSize === sz ? "bg-gold/80 text-ink" : "text-accent/60 hover:text-accent"}`}
+                aria-pressed={pickSize === sz}
+                title={`${sz} SCU box (${boxHeight(sz)} cell${boxHeight(sz) === 1 ? "" : "s"} high)`}
+                onClick={() => setPickSize(sz)}
+              >
+                {sz}
+              </button>
+            ))}
+          </span>
+          <button type="button" className={btn} title={`Count an extra ${pickSize} SCU box (spare / extra pickup)`} disabled={!canAddSize(selStack, pickSize, grids)} onClick={() => commit(addExtraBox(layout, grids, selStack.id, pickSize))}>
             + box
           </button>
-          <button type="button" className={btn} title="Remove the top box" onClick={() => { const r = extractBoxes(layout, selStack.id, 1); commit(r, r.removed); }}>
+          <button type="button" className={btn} title={`Remove the topmost ${pickSize} SCU box`} disabled={!selStack.boxes.some((b) => b.size === pickSize)} onClick={() => { const r = extractBoxOfSize(layout, selStack.id, pickSize); commit(r, r.removed); }}>
             − box
           </button>
           <button type="button" className={btn} title="Split the top box off into its own tile" disabled={selStack.boxes.length < 2} onClick={() => commit(takeTopBox(layout, grids, selStack.id, doorRight))}>
@@ -564,7 +600,7 @@ function drawStack(
   p: PanelPos,
   s: Stack,
   c: number,
-  color: string,
+  colors: Map<string, string>,
   o: { selected: boolean; dim?: boolean; mergeTarget: boolean }
 ) {
   const f = footprint(s.size, s.rot);
@@ -573,15 +609,28 @@ function drawStack(
   const y = p.y + s.y * c + inset;
   const w = f.w * c - inset * 2;
   const h = f.h * c - inset * 2;
-  const frac = Math.min(1, stackHeightCells(s) / p.grid.height);
+  const used = stackHeightCells(s);
+  const frac = Math.min(1, used / p.grid.height);
 
   ctx.globalAlpha = o.dim ? 0.35 : 1;
-  ctx.fillStyle = color;
-  ctx.fillRect(x, y, w, h);
+  const stops = stackStops(s);
+  if (stops.length <= 1) {
+    ctx.fillStyle = colors.get(s.boxes[0]?.stop) || COLORS[0];
+    ctx.fillRect(x, y, w, h);
+  } else {
+    // Mixed delivery stops: horizontal stripes, bottom to top, sized by box height.
+    let yCursor = y + h;
+    for (const b of s.boxes) {
+      const bh = (boxHeight(b.size) / used) * h;
+      yCursor -= bh;
+      ctx.fillStyle = colors.get(b.stop) || COLORS[0];
+      ctx.fillRect(x, yCursor, w, bh + 0.5);
+    }
+  }
   // Darker the taller the stack
   ctx.fillStyle = `rgba(0,0,0,${0.5 * frac})`;
   ctx.fillRect(x, y, w, h);
-  // Height bar (n / max) along the left edge
+  // Height bar uses the sum of box heights
   if (c >= 6) {
     const bw = Math.max(2, Math.min(4, c * 0.18));
     ctx.fillStyle = "rgba(0,0,0,0.45)";
@@ -602,8 +651,7 @@ function drawStack(
     ctx.lineWidth = 2;
     ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
   }
-  // Label: total SCU of one box, plus "×n" for a stack (second line when the tile is narrow)
-  const n = s.boxes.length;
+  // Label: composition ("8×2 + 4") preferred over total-only; compact / two-line on narrow tiles
   const font = (px: number) => `600 ${px}px ui-sans-serif, system-ui, sans-serif`;
   const text = (t: string, cx: number, cy: number) => {
     ctx.fillStyle = "rgba(0,0,0,0.5)";
@@ -614,34 +662,41 @@ function drawStack(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const cx = x + w / 2 + (c >= 6 ? 1.5 : 0);
-  const room = w - (c >= 6 ? 8 : 4);
+  const room = w - (c >= 6 ? 6 : 2);
+  const total = String(stackScu(s));
+  const variants = stackLabelVariants(s).filter((v) => v !== total);
   let done = false;
-  for (let fs = Math.floor(Math.min(h * 0.55, c * 0.95, 18)); fs >= 6 && !done; fs--) {
+  for (let fs = Math.floor(Math.min(h * 0.5, c * 0.9, 16)); fs >= 6 && !done; fs--) {
     ctx.font = font(fs);
-    const one = n > 1 ? `${s.size} ×${n}` : `${s.size}`;
-    if (ctx.measureText(one).width <= room) {
-      text(one, cx, y + h / 2);
+    const label = variants.find((v) => ctx.measureText(v).width <= room);
+    if (label) {
+      text(label, cx, y + h / 2);
       done = true;
     }
   }
-  if (!done && n > 1) {
-    // Two lines: size, then ×n
-    for (let fs = Math.floor(Math.min(h * 0.4, c * 0.8, 16)); fs >= 6 && !done; fs--) {
+  if (!done && s.boxes.length > 1) {
+    const groups = stackComposition(s);
+    const lines =
+      groups.length === 1
+        ? [`${groups[0].size}`, `×${groups[0].count}`]
+        : [formatComposition(groups.slice(0, -1)).replace(/ /g, ""), `+${formatComposition([groups[groups.length - 1]]).replace(/ /g, "")}`];
+    for (let fs = Math.floor(Math.min(h * 0.4, c * 0.8, 14)); fs >= 6 && !done; fs--) {
       ctx.font = font(fs);
-      if (Math.max(ctx.measureText(`${s.size}`).width, ctx.measureText(`×${n}`).width) <= room && fs * 2 <= h - 2) {
-        text(`${s.size}`, cx, y + h / 2 - fs * 0.5);
+      if (Math.max(ctx.measureText(lines[0]).width, ctx.measureText(lines[1]).width) <= room && fs * 2 <= h - 2) {
+        text(lines[0], cx, y + h / 2 - fs * 0.5);
         ctx.font = font(Math.max(6, fs - 1));
-        text(`×${n}`, cx, y + h / 2 + fs * 0.55);
+        text(lines[1], cx, y + h / 2 + fs * 0.55);
         done = true;
       }
     }
   }
   if (!done) {
-    for (let fs = Math.floor(Math.min(h * 0.55, c * 0.95)); fs >= 6 && !done; fs--) {
+    for (let fs = Math.floor(Math.min(h * 0.55, c * 0.95, 18)); fs >= 6; fs--) {
       ctx.font = font(fs);
-      if (ctx.measureText(`${s.size}`).width <= room) {
-        text(`${s.size}`, cx, y + h / 2);
-        done = true;
+      const t = s.boxes.length === 1 ? `${s.boxes[0].size}` : total;
+      if (ctx.measureText(t).width <= room) {
+        text(t, cx, y + h / 2);
+        break;
       }
     }
   }

@@ -1,8 +1,10 @@
-// Top-down cargo grid model: each box is a tile with its real footprint (in 1.25 m SCU cells),
-// boxes of the same size stack on one tile up to the grid's height limit.
+// Top-down cargo grid model: each box is a tile with its real footprint (in 1.25 m SCU cells).
+// Boxes that share a footprint (today: 4 SCU and 8 SCU, both 2x2) can stack on one tile;
+// stack height is the sum of box heights, up to the grid's height limit.
 // Pure functions only (no React), so the store, the canvas and the tests share them.
 
 import type { BoxCount, ContainerSize } from "./containers";
+import { STANDARD_CONTAINERS } from "./containers";
 import { SHIP_GRIDS } from "./shipGrids";
 
 export type BoxSize = ContainerSize;
@@ -33,7 +35,7 @@ export type Box = {
   size: BoxSize;
   legKey: string; // pickup leg (`${missionId}:pickup:${location}`) the box belongs to
   missionId: string;
-  stop: string; // delivery stop (colour + stacking key)
+  stop: string; // delivery stop (colour + auto-stacking key)
   extra?: boolean; // added by hand (spare / extra pickup), not in the mission's box split
 };
 
@@ -43,8 +45,8 @@ export type Stack = {
   x: number;
   y: number;
   rot: boolean; // false: long side along x (cols); true: long side along y (rows)
-  size: BoxSize;
-  boxes: Box[]; // bottom -> top, all the same size
+  size: BoxSize; // footprint reference (bottom box); boxes may mix sizes of that footprint
+  boxes: Box[]; // bottom -> top, all the same footprint
 };
 
 export type Layout = { stacks: Stack[]; overflow: Box[] };
@@ -89,21 +91,78 @@ export function shipGrids(shipId: string, scu: number): { grids: Grid[]; approxi
 
 // ---------- geometry ----------
 
+export function boxHeight(size: BoxSize): number {
+  return BOX_SHAPES[size].h;
+}
+
+export function boxesHeight(boxes: { size: BoxSize }[]): number {
+  return boxes.reduce((n, b) => n + boxHeight(b.size), 0);
+}
+
+// Footprint as "long x short", rotation-invariant. 4 SCU and 8 SCU both "2x2".
+export function footprintKey(size: BoxSize): string {
+  const s = BOX_SHAPES[size];
+  return `${Math.max(s.l, s.w)}x${Math.min(s.l, s.w)}`;
+}
+
+export function sameFootprint(a: BoxSize, b: BoxSize): boolean {
+  return footprintKey(a) === footprintKey(b);
+}
+
+export function sizesOfFootprint(size: BoxSize): BoxSize[] {
+  return STANDARD_CONTAINERS.filter((s) => sameFootprint(s, size));
+}
+
 export function footprint(size: BoxSize, rot: boolean): { w: number; h: number } {
   const s = BOX_SHAPES[size];
   return rot ? { w: s.w, h: s.l } : { w: s.l, h: s.w };
 }
 
+// Largest number of this one size that fits in an empty grid (used by tests / UI hints).
 export function maxStack(size: BoxSize, grid: Grid): number {
   return Math.floor(grid.height / BOX_SHAPES[size].h);
 }
 
 export function stackScu(s: Stack): number {
-  return s.size * s.boxes.length;
+  return s.boxes.reduce((n, b) => n + b.size, 0);
 }
 
 export function stackHeightCells(s: Stack): number {
-  return BOX_SHAPES[s.size].h * s.boxes.length;
+  return boxesHeight(s.boxes);
+}
+
+// Group consecutive same-size boxes, bottom to top: 8,8,4 -> [{8,2},{4,1}].
+export function stackComposition(s: Stack): BoxCount[] {
+  const out: BoxCount[] = [];
+  for (const b of s.boxes) {
+    const last = out[out.length - 1];
+    if (last && last.size === b.size) last.count += 1;
+    else out.push({ size: b.size, count: 1 });
+  }
+  return out;
+}
+
+export function formatComposition(groups: BoxCount[]): string {
+  return groups.map((g) => (g.count > 1 ? `${g.size}×${g.count}` : `${g.size}`)).join(" + ");
+}
+
+// Label variants, widest first, so the canvas can pick one that fits the tile.
+export function stackLabelVariants(s: Stack): string[] {
+  const n = s.boxes.length;
+  if (n === 0) return [];
+  if (n === 1) return [`${s.boxes[0].size}`];
+  const comp = formatComposition(stackComposition(s));
+  const tight = comp.replace(/ /g, "");
+  const total = String(stackScu(s));
+  const out: string[] = [];
+  for (const v of [`${comp} = ${total}`, comp, `${tight}=${total}`, tight, total]) {
+    if (!out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+function syncSize(s: Stack) {
+  if (s.boxes.length) s.size = s.boxes[0].size;
 }
 
 export function inBounds(grid: Grid, size: BoxSize, x: number, y: number, rot: boolean): boolean {
@@ -205,17 +264,27 @@ export function boxesFor(input: PackInput): Box[] {
   return out;
 }
 
-// Put one box in: on top of a matching stack (same size, same delivery stop, room left),
+// Put one box in: on a same-stop, same-footprint stack with room (best fit: least leftover height),
 // else on a free spot in the first grid that has one. Mutates `stacks`; false = no room.
 export function placeBox(stacks: Stack[], grids: Grid[], box: Box, doorRight = true, makeId: () => string = newId): boolean {
-  for (let i = stacks.length - 1; i >= 0; i--) {
-    const s = stacks[i];
-    if (s.size !== box.size || s.boxes.length === 0 || s.boxes[0].stop !== box.stop) continue;
+  let best: Stack | null = null;
+  let bestLeft = Infinity;
+  for (const s of stacks) {
+    if (s.boxes.length === 0 || s.boxes[0].stop !== box.stop) continue;
+    if (!sameFootprint(s.size, box.size)) continue;
     const g = grids.find((x) => x.id === s.gridId);
-    if (g && s.boxes.length < maxStack(s.size, g)) {
-      s.boxes.push(box);
-      return true;
+    if (!g) continue;
+    const used = stackHeightCells(s) + boxHeight(box.size);
+    if (used > g.height) continue;
+    const left = g.height - used;
+    if (left < bestLeft) {
+      best = s;
+      bestLeft = left;
     }
+  }
+  if (best) {
+    best.boxes.push(box);
+    return true;
   }
   for (const g of grids) {
     const spot = findSpot(stacks, g, box.size, doorRight);
@@ -242,6 +311,34 @@ export function autoPack(inputs: PackInput[], grids: Grid[], doorRight = true): 
   return { stacks, overflow };
 }
 
+// How many boxes from the bottom fit under the grid's height.
+function fitFromBottom(boxes: Box[], grid: Grid): { keep: Box[]; rest: Box[] } {
+  const keep: Box[] = [];
+  let h = 0;
+  for (const b of boxes) {
+    const bh = boxHeight(b.size);
+    if (h + bh <= grid.height) {
+      keep.push(b);
+      h += bh;
+    } else break;
+  }
+  return { keep, rest: boxes.slice(keep.length) };
+}
+
+// Older saved layouts used a single size for the whole stack; boxes already carry their own size.
+export function normalizeStack(s: Stack): Stack {
+  const boxes = Array.isArray(s.boxes) ? s.boxes.filter((b) => b && b.size) : [];
+  return { ...s, boxes, size: boxes[0]?.size ?? s.size };
+}
+
+export function migrateSavedLayout(
+  saved: { stacks?: Stack[]; removed?: string[]; at?: number } | null | undefined
+): { stacks: Stack[]; removed: string[]; at: number } | null {
+  if (!saved || !Array.isArray(saved.stacks)) return null;
+  const stacks = saved.stacks.map(normalizeStack).filter((s) => s.boxes.length > 0 && s.gridId != null);
+  return { stacks, removed: Array.isArray(saved.removed) ? saved.removed.map(String) : [], at: Number(saved.at) || 0 };
+}
+
 // Manual layout + current cargo: drop boxes no longer on board, add new ones (unless the user
 // extracted them), keep hand-added extras, re-place stacks whose grid no longer exists.
 export function reconcile(
@@ -260,18 +357,21 @@ export function reconcile(
   const stacks: Stack[] = [];
   const homeless: Box[] = [];
   const present = new Set<string>();
-  for (const s of manual) {
+  for (const raw of manual) {
+    const s = normalizeStack(raw);
     const boxes = s.boxes.filter((b) => b.extra || (expected.has(b.id) && !gone.has(b.id)));
     boxes.forEach((b) => present.add(b.id));
     if (boxes.length === 0) continue;
     const g = grids.find((x) => x.id === s.gridId);
-    if (!g || !gridIds.has(s.gridId) || !inBounds(g, s.size, s.x, s.y, s.rot)) {
+    const size = boxes[0].size;
+    if (!g || !gridIds.has(s.gridId) || !inBounds(g, size, s.x, s.y, s.rot)) {
       homeless.push(...boxes);
       continue;
     }
-    const keep = boxes.slice(0, maxStack(s.size, g));
-    homeless.push(...boxes.slice(keep.length));
-    stacks.push({ ...s, boxes: keep });
+    const { keep, rest } = fitFromBottom(boxes, g);
+    homeless.push(...rest);
+    const next = { ...s, size: keep[0].size, boxes: keep };
+    stacks.push(next);
   }
   const overflow: Box[] = [];
   const toAdd = [...homeless, ...[...expected.values()].filter((b) => !present.has(b.id) && !gone.has(b.id))];
@@ -292,7 +392,7 @@ export function moveStack(layout: Layout, grids: Grid[], stackId: string, gridId
   const g = grids.find((q) => q.id === gridId);
   if (!s || !g) return fail(layout, "Unknown stack or grid");
   if (!inBounds(g, s.size, x, y, rot)) return fail(layout, "Doesn't fit there");
-  if (s.boxes.length > maxStack(s.size, g)) return fail(layout, `Too tall for ${g.label} (max ${maxStack(s.size, g)} high)`);
+  if (stackHeightCells(s) > g.height) return fail(layout, `Too tall for ${g.label} (${stackHeightCells(s)} / ${g.height} cells)`);
   if (!canPlace(l.stacks, g, s.size, x, y, rot, [s.id])) return fail(layout, "Another box is in the way");
   Object.assign(s, { gridId, x, y, rot });
   return { ok: true, layout: l, stackId };
@@ -304,10 +404,18 @@ export function rotateStack(layout: Layout, grids: Grid[], stackId: string): Res
   return moveStack(layout, grids, stackId, s.gridId, s.x, s.y, !s.rot);
 }
 
-// Can `count` boxes of `size` go on top of `target`?
-export function canStackOn(target: Stack, size: BoxSize, count: number, grids: Grid[]): boolean {
+// Can these boxes go on top of `target`? Same footprint, and the combined height must fit.
+// Stops may differ (manual drag); auto-pack refuses mixed stops on its own.
+export function canStackOn(target: Stack, moving: { size: BoxSize }[], grids: Grid[]): boolean {
   const g = grids.find((q) => q.id === target.gridId);
-  return !!g && target.size === size && target.boxes.length + count <= maxStack(size, g);
+  if (!g || moving.length === 0 || target.boxes.length === 0) return false;
+  const base = target.size;
+  if (!moving.every((b) => sameFootprint(base, b.size))) return false;
+  return stackHeightCells(target) + boxesHeight(moving) <= g.height;
+}
+
+export function canAddSize(target: Stack, size: BoxSize, grids: Grid[]): boolean {
+  return canStackOn(target, [{ size }], grids);
 }
 
 // Drop a stack (or only its top box) onto another stack.
@@ -317,14 +425,16 @@ export function mergeStacks(layout: Layout, grids: Grid[], srcId: string, dstId:
   const src = find(l, srcId);
   const dst = find(l, dstId);
   if (!src || !dst) return fail(layout, "Unknown stack");
-  if (src.size !== dst.size) return fail(layout, `Only ${dst.size} SCU boxes stack on this tile`);
+  if (!sameFootprint(src.size, dst.size))
+    return fail(layout, `Only ${footprintKey(dst.size)} boxes stack on this tile`);
   const moving = topOnly ? src.boxes.slice(-1) : src.boxes;
   const g = grids.find((q) => q.id === dst.gridId)!;
-  if (!canStackOn(dst, src.size, moving.length, grids))
-    return fail(layout, `Stack limit: max ${maxStack(dst.size, g)} × ${dst.size} SCU high here`);
+  if (!canStackOn(dst, moving, grids))
+    return fail(layout, `Stack limit: ${stackHeightCells(dst) + boxesHeight(moving)} cells, ${g.label} is ${g.height} high`);
   dst.boxes.push(...moving);
   src.boxes = src.boxes.slice(0, src.boxes.length - moving.length);
   if (src.boxes.length === 0) l.stacks = l.stacks.filter((s) => s.id !== srcId);
+  else syncSize(src);
   return { ok: true, layout: l, stackId: dstId };
 }
 
@@ -344,22 +454,25 @@ export function moveTopBox(
   const g = grids.find((q) => q.id === gridId);
   if (!s || !g) return fail(layout, "Unknown stack or grid");
   if (s.boxes.length < 2) return moveStack(layout, grids, stackId, gridId, x, y, rot);
-  if (!canPlace(l.stacks, g, s.size, x, y, rot)) return fail(layout, "No room there");
-  const box = s.boxes.pop()!;
+  const top = s.boxes[s.boxes.length - 1];
+  if (!canPlace(l.stacks, g, top.size, x, y, rot)) return fail(layout, "No room there");
+  s.boxes.pop();
+  syncSize(s);
   const id = makeId();
-  l.stacks.push({ id, gridId, x, y, rot, size: s.size, boxes: [box] });
+  l.stacks.push({ id, gridId, x, y, rot, size: top.size, boxes: [top] });
   return { ok: true, layout: l, stackId: id };
 }
 
-// "Take top box": split the top box off into a new tile on the nearest free spot.
+// "Take top box": split the actual top box off into a new tile on the nearest free spot.
 export function takeTopBox(layout: Layout, grids: Grid[], stackId: string, doorRight = true, makeId: () => string = newId): Result {
   const s = find(layout, stackId);
   if (!s) return fail(layout, "Unknown stack");
   if (s.boxes.length < 2) return fail(layout, "Only one box on this tile");
+  const top = s.boxes[s.boxes.length - 1];
   const home = grids.find((g) => g.id === s.gridId);
   for (const g of [home, ...grids.filter((x) => x !== home)]) {
     if (!g) continue;
-    const spot = findSpot(layout.stacks, g, s.size, doorRight);
+    const spot = findSpot(layout.stacks, g, top.size, doorRight);
     if (spot) return moveTopBox(layout, grids, stackId, g.id, spot.x, spot.y, spot.rot, makeId);
   }
   return fail(layout, "No free spot for another tile");
@@ -370,14 +483,16 @@ export function addExtraBox(
   layout: Layout,
   grids: Grid[],
   stackId: string,
+  size?: BoxSize,
   makeId: (prefix?: string) => string = newId
 ): Result {
   const l = clone(layout);
   const s = find(l, stackId);
   if (!s) return fail(layout, "Unknown stack");
-  if (!canStackOn(s, s.size, 1, grids)) return fail(layout, "Stack is at the height limit");
+  const add = size ?? s.boxes[s.boxes.length - 1].size;
+  if (!canAddSize(s, add, grids)) return fail(layout, "Stack is at the height limit");
   const top = s.boxes[s.boxes.length - 1];
-  s.boxes.push({ id: makeId("x"), size: s.size, legKey: top.legKey, missionId: top.missionId, stop: top.stop, extra: true });
+  s.boxes.push({ id: makeId("x"), size: add, legKey: top.legKey, missionId: top.missionId, stop: top.stop, extra: true });
   return { ok: true, layout: l, stackId };
 }
 
@@ -389,6 +504,21 @@ export function extractBoxes(layout: Layout, stackId: string, n: number): Result
   const k = Math.max(0, Math.min(Math.floor(n), s.boxes.length));
   const removed = s.boxes.splice(s.boxes.length - k, k);
   if (s.boxes.length === 0) l.stacks = l.stacks.filter((x) => x.id !== stackId);
+  else syncSize(s);
+  return { ok: true, layout: l, stackId: s.boxes.length ? stackId : undefined, removed };
+}
+
+// Remove the topmost box of a given size (boxes above it drop down).
+export function extractBoxOfSize(layout: Layout, stackId: string, size: BoxSize): Result & { removed: Box[] } {
+  const l = clone(layout);
+  const s = find(l, stackId);
+  if (!s) return { ...fail(layout, "Unknown stack"), removed: [] } as Result & { removed: Box[] };
+  let i = -1;
+  for (let k = s.boxes.length - 1; k >= 0; k--) if (s.boxes[k].size === size) { i = k; break; }
+  if (i < 0) return { ...fail(layout, `No ${size} SCU box on this tile`), removed: [] } as Result & { removed: Box[] };
+  const removed = s.boxes.splice(i, 1);
+  if (s.boxes.length === 0) l.stacks = l.stacks.filter((x) => x.id !== stackId);
+  else syncSize(s);
   return { ok: true, layout: l, stackId: s.boxes.length ? stackId : undefined, removed };
 }
 
@@ -410,10 +540,24 @@ export function stopTotals(layout: Layout): Map<string, number> {
   return m;
 }
 
+export function stackStops(s: Stack): string[] {
+  const out: string[] = [];
+  for (const b of s.boxes) if (!out.includes(b.stop)) out.push(b.stop);
+  return out;
+}
+
 const sum = (boxes: Box[]) => boxes.reduce((n, b) => n + b.size, 0);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "es"}`;
 
-// Differences between the grid and the missions' box split.
+function orderOf(box: Box, inputs: PackInput[]): number {
+  const hit =
+    inputs.find((i) => i.legKey === box.legKey) ||
+    inputs.find((i) => i.missionId === box.missionId) ||
+    inputs.find((i) => i.stop === box.stop);
+  return hit?.deliverOrder ?? 999;
+}
+
+// Differences between the grid and the missions' box split, plus buried deliveries on mixed stacks.
 export function layoutWarnings(layout: Layout, inputs: PackInput[]): string[] {
   const out: string[] = [];
   const inGrid = new Set<string>();
@@ -431,5 +575,21 @@ export function layoutWarnings(layout: Layout, inputs: PackInput[]): string[] {
   if (missing.length)
     out.push(`${plural(missing.length, "box")} (${sum(missing)} SCU) extracted but the stop isn't checked off yet.`);
   if (extras.length) out.push(`${plural(extras.length, "extra box")} (${sum(extras)} SCU) not in the mission split.`);
+
+  const buried = new Set<string>();
+  for (const s of layout.stacks) {
+    if (stackStops(s).length < 2) continue;
+    for (let i = 0; i < s.boxes.length; i++) {
+      for (let j = i + 1; j < s.boxes.length; j++) {
+        const lower = s.boxes[i];
+        const upper = s.boxes[j];
+        if (lower.stop === upper.stop) continue;
+        if (orderOf(lower, inputs) < orderOf(upper, inputs)) {
+          buried.add(`${lower.stop} is under ${upper.stop} — deliver the upper stop first.`);
+        }
+      }
+    }
+  }
+  out.push(...buried);
   return out;
 }

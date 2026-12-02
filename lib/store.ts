@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { findShip, type Ship } from "./ships";
-import type { Stack } from "./cargoLayout";
+import { migrateSavedLayout, type Stack } from "./cargoLayout";
 
 export type Leg = {
   type: "pickup" | "dropoff";
@@ -147,10 +147,17 @@ export const useHaulerStore = create<State>()(
       // Otherwise corrected capacities would never reach people who picked a ship before.
       merge: (persisted, current) => {
         const saved = (persisted || {}) as Partial<State>;
+        const layouts: State["cargoLayouts"] = {};
+        const raw = (saved.cargoLayouts || current.cargoLayouts || {}) as State["cargoLayouts"];
+        for (const [k, v] of Object.entries(raw)) {
+          const next = migrateSavedLayout(v);
+          if (next) layouts[k] = next;
+        }
         return {
           ...current,
           ...saved,
           selectedShip: saved.selectedShip ? findShip(saved.selectedShip.id) : current.selectedShip,
+          cargoLayouts: layouts,
         };
       },
     }

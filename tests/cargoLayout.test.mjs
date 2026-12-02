@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import {
-  BOX_SHAPES, footprint, maxStack, shipGrids, inBounds, canPlace, collision, findSpot,
-  autoPack, reconcile, moveStack, rotateStack, mergeStacks, moveTopBox, takeTopBox,
-  addExtraBox, extractBoxes, gridTotals, layoutTotal, stopTotals, layoutWarnings, boxesFor,
+  BOX_SHAPES, footprint, footprintKey, sameFootprint, sizesOfFootprint, maxStack, shipGrids,
+  inBounds, canPlace, collision, findSpot, autoPack, reconcile, moveStack, rotateStack,
+  mergeStacks, moveTopBox, takeTopBox, addExtraBox, extractBoxes, extractBoxOfSize,
+  canStackOn, canAddSize, stackHeightCells, stackComposition, formatComposition,
+  stackLabelVariants, migrateSavedLayout, gridTotals, layoutTotal, stopTotals, layoutWarnings, boxesFor,
 } from "../lib/cargoLayout.ts";
 import { boxBreakdown } from "../lib/containers.ts";
 
@@ -69,8 +71,14 @@ const inputs = [
 let L = autoPack(inputs, iron.grids, true);
 assert.equal(L.overflow.length, 0);
 assert.equal(layoutTotal(L), 87 + 64);
-const eights = L.stacks.filter((s) => s.size === 8);
-assert.deepEqual(eights.map((s) => s.boxes.length).sort(), [1, 3, 3, 3]); // stacked up to 3 high
+const eights = L.stacks.filter((s) => s.boxes.every((b) => b.size === 8));
+assert.deepEqual(eights.map((s) => s.boxes.length).sort(), [3, 3, 3]); // 3 x 8 fills a 6-high grid
+const topped = L.stacks.find((s) => s.boxes.some((b) => b.size === 4) && s.boxes.some((b) => b.size === 8));
+assert.ok(topped, "the leftover 8 is topped with the 4");
+assert.deepEqual(topped.boxes.map((b) => b.size), [8, 4]);
+assert.equal(stackHeightCells(topped), 3);
+assert.equal(formatComposition(stackComposition(topped)), "8×1 + 4".replace("8×1", "8")); // 8 + 4
+assert.equal(formatComposition(stackComposition(topped)), "8 + 4");
 // last delivery loaded first = deepest (x = 0), first delivery nearer the door
 const s32 = L.stacks.find((s) => s.size === 32);
 assert.equal(s32.x, 0);
@@ -129,12 +137,16 @@ assert.equal(r.layout.stacks.find((s) => s.id === "a").boxes.length, 3);
 assert.equal(r.layout.stacks.some((s) => s.id === "b"), false);
 r = mergeStacks(r.layout, G, "a", "a");
 assert.equal(r.ok, false);
-assert.equal(mergeStacks(base, G, "c", "a").ok, false); // 4 on 8: different box
+// 4 on 8 is allowed on a 6-high grid (8+8+4 = 5 cells)
+r = mergeStacks(base, G, "c", "a");
+assert.ok(r.ok);
+assert.deepEqual(r.layout.stacks.find((s) => s.id === "a").boxes.map((b) => b.size), [8, 8, 4]);
+assert.equal(r.layout.stacks.some((s) => s.id === "c"), false);
 const full = mergeStacks(base, G, "b", "a").layout;
 const extraB = { ...full, stacks: [...full.stacks, { id: "e", gridId: "g0", x: 8, y: 0, rot: false, size: 8, boxes: [box("e1", 8)] }] };
 r = mergeStacks(extraB, G, "e", "a");
 assert.equal(r.ok, false); // already 3 high
-assert.match(r.reason, /max 3/);
+assert.match(r.reason, /6 high/);
 // shift-drag top box only
 r = mergeStacks(base, G, "a", "b", true);
 assert.ok(r.ok);
@@ -150,12 +162,12 @@ assert.equal(r.layout.stacks.length, 5);
 assert.equal(takeTopBox(base, G, "b").ok, false); // single box
 
 // --- count extra / extract ---
-r = addExtraBox(base, G, "a", ids);
+r = addExtraBox(base, G, "a", undefined, ids);
 assert.ok(r.ok);
 const a3 = r.layout.stacks.find((s) => s.id === "a");
 assert.equal(a3.boxes.length, 3);
 assert.equal(a3.boxes[2].extra, true);
-assert.equal(addExtraBox(r.layout, G, "a", ids).ok, false); // at height limit (3 x 8 in 6 cells)
+assert.equal(addExtraBox(r.layout, G, "a", undefined, ids).ok, false); // at height limit (3 x 8 in 6 cells)
 assert.equal(layoutTotal(r.layout), layoutTotal(base) + 8);
 let x = extractBoxes(base, "a", 1);
 assert.equal(x.removed.length, 1);
@@ -182,7 +194,7 @@ const ex = extractBoxes(moved, moved.stacks[0].id, 1);
 rec = reconcile(ex.layout.stacks, inp, G, ex.removed.map((b) => b.id));
 assert.equal(layoutTotal(rec), 8);
 assert.deepEqual(layoutWarnings(rec, inp), ["1 box (8 SCU) extracted but the stop isn't checked off yet."]);
-const withExtra = addExtraBox(moved, G, moved.stacks[0].id, ids).layout;
+const withExtra = addExtraBox(moved, G, moved.stacks[0].id, undefined, ids).layout;
 rec = reconcile(withExtra.stacks, [], G);
 assert.equal(layoutTotal(rec), 8);
 assert.equal(rec.stacks[0].boxes[0].extra, true);
@@ -193,3 +205,144 @@ assert.equal(layoutTotal(rec), 16);
 assert.equal(boxesFor(inp[0]).length, 2);
 
 console.log("cargoLayout tests passed");
+
+// --- footprints: only 4 and 8 share a 2x2; everyone else is unique ---
+const byFp = new Map();
+for (const size of Object.keys(BOX_SHAPES).map(Number)) {
+  const k = footprintKey(size);
+  byFp.set(k, [...(byFp.get(k) || []), size]);
+}
+assert.deepEqual([...byFp.entries()].sort(), [
+  ["1x1", [1]],
+  ["2x1", [2]],
+  ["2x2", [4, 8]],
+  ["4x2", [16]],
+  ["6x2", [24]],
+  ["8x2", [32]],
+]);
+assert.equal(sameFootprint(4, 8), true);
+assert.equal(sameFootprint(8, 16), false);
+assert.deepEqual(sizesOfFootprint(8), [4, 8]);
+assert.deepEqual(sizesOfFootprint(16), [16]);
+
+// --- mixed stacking: 4 on 8 / 8 on 4, height is the sum ---
+const mixed0 = {
+  stacks: [
+    { id: "m8", gridId: "g0", x: 0, y: 0, rot: false, size: 8, boxes: [box("e1", 8)] },
+    { id: "m4", gridId: "g0", x: 2, y: 0, rot: false, size: 4, boxes: [box("f1", 4)] },
+  ],
+  overflow: [],
+};
+assert.equal(canStackOn(mixed0.stacks[0], [box("f1", 4)], G), true); // 2+1=3 <= 6
+r = mergeStacks(mixed0, G, "m4", "m8");
+assert.ok(r.ok);
+assert.deepEqual(r.layout.stacks.find((s) => s.id === "m8").boxes.map((b) => b.size), [8, 4]);
+assert.equal(stackHeightCells(r.layout.stacks[0]), 3);
+assert.equal(formatComposition(stackComposition(r.layout.stacks[0])), "8 + 4");
+assert.ok(stackLabelVariants(r.layout.stacks[0]).includes("8 + 4"));
+// 8 on 4
+r = mergeStacks(mixed0, G, "m8", "m4");
+assert.ok(r.ok);
+assert.deepEqual(r.layout.stacks.find((s) => s.id === "m4").boxes.map((b) => b.size), [4, 8]);
+assert.equal(stackHeightCells(r.layout.stacks.find((s) => s.id === "m4")), 3);
+
+// 8+8+8 is 6 high: a 4 does not fit
+const full8 = { stacks: [{ id: "f", gridId: "g0", x: 0, y: 0, rot: false, size: 8, boxes: [box("1", 8), box("2", 8), box("3", 8)] }, { id: "q", gridId: "g0", x: 2, y: 0, rot: false, size: 4, boxes: [box("q", 4)] }], overflow: [] };
+assert.equal(canStackOn(full8.stacks[0], [box("q", 4)], G), false);
+assert.equal(mergeStacks(full8, G, "q", "f").ok, false);
+
+// Hull B (2 high): an 8 already fills the grid, a 4 on it is rejected
+const hbG = hullB.grids;
+const hbMix = {
+  stacks: [
+    { id: "h8", gridId: hbG[0].id, x: 0, y: 0, rot: false, size: 8, boxes: [box("h8", 8)] },
+    { id: "h4", gridId: hbG[0].id, x: 2, y: 0, rot: false, size: 4, boxes: [box("h4", 4)] },
+  ],
+  overflow: [],
+};
+assert.equal(canStackOn(hbMix.stacks[0], [box("h4", 4)], hbG), false);
+assert.equal(mergeStacks(hbMix, hbG, "h4", "h8").ok, false);
+assert.equal(canAddSize(hbMix.stacks[0], 4, hbG), false);
+// two 4s on Hull B still stack (1+1=2)
+const hbTwo4 = { stacks: [
+  { id: "a", gridId: hbG[0].id, x: 0, y: 0, rot: false, size: 4, boxes: [box("a", 4)] },
+  { id: "b", gridId: hbG[0].id, x: 2, y: 0, rot: false, size: 4, boxes: [box("b", 4)] },
+], overflow: [] };
+assert.ok(mergeStacks(hbTwo4, hbG, "b", "a").ok);
+
+// --- take top / shift-drag of a mixed stack removes the actual top box ---
+const mixedStack = { stacks: [{ id: "ms", gridId: "g0", x: 0, y: 0, rot: false, size: 8, boxes: [box("b8a", 8), box("b8b", 8), box("b4", 4)] }], overflow: [] };
+assert.equal(stackHeightCells(mixedStack.stacks[0]), 5);
+r = takeTopBox(mixedStack, G, "ms", true, ids);
+assert.ok(r.ok);
+const left = r.layout.stacks.find((s) => s.id === "ms");
+const took = r.layout.stacks.find((s) => s.id === r.stackId);
+assert.deepEqual(left.boxes.map((b) => b.size), [8, 8]);
+assert.equal(left.size, 8);
+assert.deepEqual(took.boxes.map((b) => b.id), ["b4"]);
+assert.equal(took.size, 4);
+r = moveTopBox(mixedStack, G, "ms", "g0", 6, 0, false, ids);
+assert.ok(r.ok);
+assert.equal(r.layout.stacks.find((s) => s.id === r.stackId).boxes[0].id, "b4");
+
+// +/- per size on a mixed stack
+r = addExtraBox(mixedStack, G, "ms", 4, ids); // 8+8+4+4 = 6, fits
+assert.ok(r.ok);
+assert.deepEqual(r.layout.stacks[0].boxes.map((b) => b.size), [8, 8, 4, 4]);
+assert.equal(addExtraBox(r.layout, G, "ms", 4, ids).ok, false);
+assert.equal(addExtraBox(mixedStack, G, "ms", 8, ids).ok, false); // 5+2=7 > 6
+const ex2 = extractBoxOfSize(r.layout, "ms", 8); // topmost 8 (the second), 4s drop
+assert.ok(ex2.ok);
+assert.deepEqual(ex2.removed.map((b) => b.id), ["b8b"]);
+assert.deepEqual(ex2.layout.stacks[0].boxes.map((b) => b.size), [8, 4, 4]);
+
+// Auto-pack does not mix delivery stops on one tile
+const mixedStops = autoPack(
+  [
+    { legKey: "A", missionId: "mA", stop: "Ruin", deliverOrder: 1, boxes: [{ size: 4, count: 1 }] },
+    { legKey: "B", missionId: "mB", stop: "Orbituary", deliverOrder: 2, boxes: [{ size: 8, count: 1 }] },
+  ],
+  G
+);
+assert.equal(mixedStops.stacks.length, 2);
+assert.ok(mixedStops.stacks.every((s) => new Set(s.boxes.map((b) => b.stop)).size === 1));
+
+// Manual drag may mix stops; warn when a lower box is delivered before an upper one
+const ruin = { ...box("r4", 4), stop: "Ruin", missionId: "mA", legKey: "A" };
+const orb = { ...box("o8", 8), stop: "Orbituary", missionId: "mB", legKey: "B" };
+const orders = [
+  { legKey: "A", missionId: "mA", stop: "Ruin", deliverOrder: 1, boxes: [{ size: 4, count: 1 }] },
+  { legKey: "B", missionId: "mB", stop: "Orbituary", deliverOrder: 2, boxes: [{ size: 8, count: 1 }] },
+];
+const bury = {
+  stacks: [
+    { id: "low", gridId: "g0", x: 0, y: 0, rot: false, size: 4, boxes: [ruin] },
+    { id: "up", gridId: "g0", x: 2, y: 0, rot: false, size: 8, boxes: [orb] },
+  ],
+  overflow: [],
+};
+r = mergeStacks(bury, G, "up", "low"); // Orbituary on top of Ruin (delivered first) — buried
+assert.ok(r.ok);
+const warns = layoutWarnings(r.layout, orders);
+assert.ok(warns.some((w) => w.includes("Ruin") && w.includes("Orbituary") && w.includes("upper stop")), warns.join("|"));
+// The other way (Ruin on top of Orbituary) is deliverable from the top, no burial warning
+r = mergeStacks(bury, G, "low", "up");
+assert.ok(r.ok);
+assert.ok(layoutWarnings(r.layout, orders).every((w) => !w.includes("under")));
+
+// Older saved layouts (uniform size field, boxes already sized) still load
+const oldBoxes = boxesFor({ legKey: "L", missionId: "m", stop: "A", deliverOrder: 1, boxes: [{ size: 8, count: 2 }] });
+const old = migrateSavedLayout({
+  stacks: [{ id: "old", gridId: "g0", x: 5, y: 3, rot: false, size: 8, boxes: oldBoxes }],
+  removed: ["gone"],
+  at: 1,
+});
+assert.ok(old);
+rec = reconcile(old.stacks, [{ legKey: "L", missionId: "m", stop: "A", deliverOrder: 1, boxes: [{ size: 8, count: 2 }] }], G, old.removed);
+assert.equal(layoutTotal(rec), 16);
+assert.deepEqual([rec.stacks[0].x, rec.stacks[0].y], [5, 3]);
+assert.equal(migrateSavedLayout(null), null);
+assert.equal(migrateSavedLayout({}), null);
+assert.equal(migrateSavedLayout({ stacks: [] }).stacks.length, 0);
+
+console.log("cargoLayout mixed-stack tests passed");
