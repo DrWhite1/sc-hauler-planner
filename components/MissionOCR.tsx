@@ -14,6 +14,7 @@ import {
   mergeReads,
   type ParsedContract,
 } from "@/lib/parseContract";
+import { applyNyxGatewayFix } from "@/lib/nyxGatewayFix";
 
 const KNOWN_LOCATIONS = LOCATIONS.map((l) => l.name);
 const PARSE_OPTS = { systemOf };
@@ -69,6 +70,9 @@ function findObjectivesRegion(words: OcrWord[], width: number, height: number): 
 
 export function MissionOCR() {
   const addMission = useHaulerStore((s) => s.addMission);
+  const nyxGatewayFix = useHaulerStore((s) => s.nyxGatewayFix);
+  const parseScan = (text: string) =>
+    applyNyxGatewayFix(parseContractText(text, KNOWN_LOCATIONS, PARSE_OPTS), nyxGatewayFix);
   const [status, setStatus] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [extracted, setExtracted] = useState<string | null>(null);
@@ -121,7 +125,7 @@ export function MissionOCR() {
           fallbackReason = res.ok ? "local read incomplete" : `local OCR failed: ${res.error ?? "unknown"}`;
           if (res.ok && res.objectives) {
             const localText = `${res.header ?? ""}\n${res.objectives}`;
-            const local = parseContractText(localText, KNOWN_LOCATIONS, PARSE_OPTS);
+            const local = parseScan(localText);
             setExtracted(localText);
             setParsed(local);
             if (local.complete && local.reward) {
@@ -151,7 +155,7 @@ export function MissionOCR() {
       let headerMs = 0;
 
       let text = data.text;
-      let result = parseContractText(text, KNOWN_LOCATIONS, PARSE_OPTS);
+      let result = parseScan(text);
       const reads: ParsedContract[] = [];
 
       // Contract screens come out interleaved (list, story text and objectives mixed) when read
@@ -185,7 +189,7 @@ export function MissionOCR() {
             const crop = await cropRegion(file, region, pass.scale);
             await worker.setParameters({ tessedit_pageseg_mode: pass.psm as any });
             const second = await worker.recognize(crop);
-            const next = parseContractText(second.data.text, KNOWN_LOCATIONS, PARSE_OPTS);
+            const next = parseScan(second.data.text);
             // Reward, corporation and the DETAILS pickup hint sit outside the objectives crop.
             if (!next.reward) next.reward = result.reward;
             if (!next.corporation) next.corporation = result.corporation;
@@ -210,7 +214,7 @@ export function MissionOCR() {
             };
             const hCrop = await cropRegion(file, header, 3);
             await worker.setParameters({ tessedit_pageseg_mode: "6" as any });
-            const h = parseContractText((await worker.recognize(hCrop)).data.text, KNOWN_LOCATIONS, PARSE_OPTS);
+            const h = parseScan((await worker.recognize(hCrop)).data.text);
             if (h.reward || h.corporation) {
               for (const r of reads) {
                 if (h.reward) r.reward = h.reward;
@@ -268,7 +272,7 @@ export function MissionOCR() {
       console.error(err);
       setStatus("OCR failed — try a clearer screenshot");
     }
-  }, [addFromResult]);
+  }, [addFromResult, nyxGatewayFix]);
 
   useEffect(() => {
     const handler = (e: Event) => {

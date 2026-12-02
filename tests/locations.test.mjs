@@ -9,7 +9,7 @@ for (const name of [
 ]) {
   assert.equal(hasExternalPort(name), true, name);
 }
-for (const name of ["Baijini Point", "Security Post Kareah", "Sakura Sun Goldenrod Workcenter", "MIC-L5 Modern Icarus", "Patch City", "Nyx Gateway (Pyro)", "Lorville", "Grim HEX"]) {
+for (const name of ["Baijini Point", "Security Post Kareah", "Sakura Sun Goldenrod Workcenter", "MIC-L5 Modern Icarus", "Patch City", "Nyx Gateway (Pyro)", "Pyro Gateway (Nyx)", "Lorville", "Grim HEX"]) {
   assert.equal(hasExternalPort(name), false, name);
 }
 
@@ -24,6 +24,11 @@ assert.equal(hasExternalPort(""), false);
 assert.equal(hasExternalPort("Port Tressler + Everus Harbor"), true);
 assert.equal(hasExternalPort("Port Tressler + MIC-L5 Modern Icarus"), false);
 assert.equal(findLocation("ruin station")?.name, "Ruin Station");
+assert.equal(findLocation("Rat's Nest")?.name, "Rat's Nest");
+assert.equal(findLocation("Rat's Nest")?.system, "Pyro");
+assert.equal(findLocation("Rats Nest")?.name, "Rat's Nest");
+assert.equal(findLocation("Rat\u2019s Nest")?.name, "Rat's Nest"); // curly apostrophe
+assert.equal(hasExternalPort("Rat's Nest"), false);
 
 // No duplicate names
 assert.equal(new Set(LOCATIONS.map((l) => l.name)).size, LOCATIONS.length);

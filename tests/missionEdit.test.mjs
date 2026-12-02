@@ -31,10 +31,18 @@ test("options include Nyx Gateway (Stanton side) and Nyx Gateway (Pyro)", () => 
   const by = Object.fromEntries(groups.map((g) => [g.system, g.options.map((o) => o.name)]));
   assert.ok(by.Stanton.includes("Nyx Gateway"));
   assert.ok(by.Pyro.includes("Nyx Gateway (Pyro)"));
+  assert.ok(by.Nyx.includes("Pyro Gateway (Nyx)"));
+});
+
+test("options include Rat's Nest in Pyro", () => {
+  const { groups, extra } = locationOptions("Rat's Nest");
+  const pyro = groups.find((g) => g.system === "Pyro")?.options.map((o) => o.name) ?? [];
+  assert.ok(pyro.includes("Rat's Nest"));
+  assert.equal(extra, null);
 });
 
 test("a current value that is not in the list is kept as an extra option", () => {
-  assert.equal(locationOptions("Rat's Nest").extra, "Rat's Nest");
+  assert.equal(locationOptions("Jackson's Swap").extra, "Jackson's Swap");
   assert.equal(locationOptions("").extra, null);
 });
 

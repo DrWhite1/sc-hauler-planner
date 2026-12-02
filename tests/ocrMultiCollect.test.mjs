@@ -168,6 +168,7 @@ test("gateways: a bare name is resolved from the system of the other locations",
   // "Nyx Gateway" is the Stanton one in Stanton, the Pyro one in Pyro
   assert.deepEqual(res(["Nyx Gateway", "Checkmate"]), ["Nyx Gateway (Pyro)", "Checkmate"]);
   assert.deepEqual(res(["Nyx Gateway", "Everus Harbor"]), ["Nyx Gateway", "Everus Harbor"]);
+  assert.deepEqual(res(["Pyro Gateway", "Levski"]), ["Pyro Gateway (Nyx)", "Levski"]);
   // no context or mixed systems: left as read
   assert.deepEqual(res(["Stanton Gateway"]), ["Stanton Gateway"]);
   assert.deepEqual(res(["Stanton Gateway", "Ruin Station", "Levski"]), ["Stanton Gateway", "Ruin Station", "Levski"]);

@@ -54,9 +54,21 @@ test("wrapped place name: 'Starlight Service' / 'Station.' is read as Starlight 
   assert.ok(r.complete, r.warnings.join("; "));
 });
 
-test("place not in the location list is kept as read, not replaced by Ruin Station from the prose", () => {
+test("Rat's Nest is read as a known Pyro pickup, not replaced by Ruin Station from the prose", () => {
   const r = parse(`${HEADER}\n${objectives("Collect Potassium from Rat's Nest.", "")}`);
   assert.deepEqual(pickups(r), ["Megumi Refueling", "Rat's Nest"]);
+});
+
+test("OCR apostrophe variants of Rat's Nest match the listed name", () => {
+  for (const place of ["Rats Nest.", "Rat\u2019s Nest.", "Rat`s Nest."]) {
+    const r = parse(`${HEADER}\n${objectives(`Collect Potassium from ${place}`, "")}`);
+    assert.deepEqual(pickups(r), ["Megumi Refueling", "Rat's Nest"], place);
+  }
+});
+
+test("place not in the location list is kept as read, not replaced by Ruin Station from the prose", () => {
+  const r = parse(`${HEADER}\n${objectives("Collect Potassium from Jackson's Swap.", "")}`);
+  assert.deepEqual(pickups(r), ["Megumi Refueling", "Jackson's Swap"]);
 });
 
 test("unreadable place: no pickup at the drop-off, the contract is not complete", () => {

@@ -25,7 +25,7 @@ export function PackingView() {
   if (!route || packing.length === 0) return null;
 
   return (
-    <div className="rounded-lg border border-elevated bg-elevated/50 p-4 mt-4">
+    <div className="rounded-lg border border-elevated bg-elevated/50 p-4">
       <h3 className="text-sm font-medium uppercase tracking-wider text-accent/60 mb-3">
         Packing Order
       </h3>

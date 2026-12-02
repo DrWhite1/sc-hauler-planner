@@ -6,7 +6,8 @@ type EditableMission = { pickup: string; dropoff: string; legs?: Leg[] };
 // Change the place of one stop (leg) of a mission.
 export function setLegLocation<M extends EditableMission>(m: M, index: number, location: string): M {
   if (!m.legs || index < 0 || index >= m.legs.length) return m;
-  return { ...m, legs: m.legs.map((l, i) => (i === index ? { ...l, location } : l)) };
+  // A manual choice replaces an auto-fixed place, so drop the badge.
+  return { ...m, legs: m.legs.map((l, i) => (i === index ? { ...l, location, autoFixed: undefined } : l)) };
 }
 
 // The mission card shows "pickup → dropoff"; with legs these are a summary of the leg places

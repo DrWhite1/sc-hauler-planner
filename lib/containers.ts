@@ -2,7 +2,9 @@
 // 1 SCU = 1.25 x 1.25 x 1.25 m external.
 // Containers snap to the cargo grid in these sizes only.
 
-export const STANDARD_CONTAINERS = [1, 2, 4, 8, 16, 32] as const;
+// 24 SCU (6x2x2 cells) exists but is only used when 24 is the largest box allowed (e.g. 400i,
+// Valkyrie, Starfarer). With a 32 max the split stays 32 -> 16 -> 8 ... as before.
+export const STANDARD_CONTAINERS = [1, 2, 4, 8, 16, 24, 32] as const;
 export type ContainerSize = (typeof STANDARD_CONTAINERS)[number];
 
 // Used when neither the mission nor the ship tells us the largest box.
@@ -18,7 +20,7 @@ export function nearestContainer(scu: number): ContainerSize {
   return 32;
 }
 
-// Largest standard container that is <= maxSize (e.g. 24 -> 16). Anything below 1 -> 1.
+// Largest standard container that is <= maxSize (e.g. 20 -> 16, 24 -> 24). Anything below 1 -> 1.
 export function largestAllowedContainer(maxSize: number | undefined | null): ContainerSize {
   const max = Number(maxSize);
   if (!Number.isFinite(max) || max <= 0) return DEFAULT_MAX_CONTAINER;
@@ -49,6 +51,7 @@ export function boxBreakdown(totalScu: number, maxSize: number | undefined | nul
   for (let i = STANDARD_CONTAINERS.length - 1; i >= 0; i--) {
     const size = STANDARD_CONTAINERS[i];
     if (size > largest) continue;
+    if (size === 24 && largest !== 24) continue; // 24s only when 24 is the cap
     const count = Math.floor(remaining / size);
     if (count > 0) {
       result.push({ size, count });
