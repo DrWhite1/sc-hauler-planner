@@ -8,7 +8,7 @@ import {
   localRectToView,
   orderGridsForPacking,
 } from "../lib/shipLayouts.ts";
-import { shipView, hitCell } from "../lib/gridView.ts";
+import { shipView, hitCell, placeViewInBox } from "../lib/gridView.ts";
 
 const { grids: hullB } = shipGrids("hull-b", 512);
 const hb = getShipLayout("hull-b", hullB);
@@ -107,6 +107,26 @@ function assertIntegerView(shipId, grids, layout) {
 }
 assertIntegerView("ironclad-assault", assault, ia);
 assertIntegerView("ironclad", iron, ic);
+assertIntegerView("hull-b", hullB, hb);
+
+// Centered views keep a whole-pixel origin and still snap at cell centres.
+function assertCentered(shipId, grids) {
+  const cell = 21; // odd, so rounding matters
+  const tight = shipView(grids, shipId, cell, true);
+  const boxed = placeViewInBox(tight, tight.width + 37, tight.height + 51);
+  assert.ok(boxed.originX > tight.originX && boxed.originY > tight.originY, `${shipId} is padded`);
+  assert.ok(Number.isInteger(boxed.originX) && Number.isInteger(boxed.originY), `${shipId} centered origin`);
+  assert.ok(boxed.panels.every((p) => Number.isInteger(p.x) && Number.isInteger(p.y)), `${shipId} centered panels`);
+  const mid = boxed.panels[0];
+  const hit = hitCell(boxed, mid.x + 0.5 * cell, mid.y + 0.5 * cell, true);
+  assert.ok(hit && hit.gridId === mid.grid.id, `${shipId} snap after centering`);
+  const tightHit = hitCell(tight, tight.panels[0].x + 0.5 * cell, tight.panels[0].y + 0.5 * cell, true);
+  assert.deepEqual({ x: hit.x, y: hit.y, gridId: hit.gridId }, { x: tightHit.x, y: tightHit.y, gridId: tightHit.gridId });
+}
+assertCentered("ironclad", iron);
+assertCentered("ironclad-assault", assault);
+assertCentered("hull-b", hullB);
+
 
 // Regular Ironclad lockers sit on the same whole-cell lattice as the bays.
 assert.ok(ic.placements.slice(4).every((p) => Number.isInteger(p.sx) && p.sy === 30));

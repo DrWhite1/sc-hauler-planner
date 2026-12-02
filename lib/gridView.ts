@@ -67,6 +67,24 @@ export function shipView(grids: Grid[], shipId: string, cell: number, _loadAtNos
   return { layout, panels, outline, originX, originY, width, height, cell };
 }
 
+// Shift a tight ship view into a box, keeping a whole-pixel origin so snap/hit tests stay aligned.
+export function placeViewInBox(view: ShipView, boxW: number, boxH: number): ShipView {
+  const width = Math.max(Math.ceil(boxW), view.width);
+  const height = Math.max(Math.ceil(boxH), view.height);
+  const padX = Math.max(0, Math.floor((width - view.width) / 2));
+  const padY = Math.max(0, Math.floor((height - view.height) / 2));
+  if (padX === 0 && padY === 0 && width === view.width && height === view.height) return view;
+  return {
+    ...view,
+    originX: view.originX + padX,
+    originY: view.originY + padY,
+    width,
+    height,
+    panels: view.panels.map((p) => ({ ...p, x: p.x + padX, y: p.y + padY })),
+    outline: view.outline.map((p) => ({ x: p.x + padX, y: p.y + padY })),
+  };
+}
+
 export function fitCell(grids: Grid[], shipId: string, maxWidth: number, maxHeight: number): number {
   for (let c = 40; c > 2; c--) {
     const v = shipView(grids, shipId, c, true);

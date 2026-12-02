@@ -48,7 +48,7 @@ import {
   type Result,
   type Stack,
 } from "@/lib/cargoLayout";
-import { fitCell, hitCell, shipView, type PanelPos, type ShipView } from "@/lib/gridView";
+import { fitCell, hitCell, placeViewInBox, shipView, type PanelPos, type ShipView } from "@/lib/gridView";
 import { localRectToView, orderGridsForPacking, getShipLayout } from "@/lib/shipLayouts";
 
 const COLORS = ["#4a9d7a", "#d4a84b", "#5b8fc7", "#c47a7a", "#8b7ab8", "#6ab09a"];
@@ -254,10 +254,12 @@ export function CargoGrid() {
           : ACTUAL_CELL,
     [grids, usable, maxHeight, gridFit, width, selectedShip]
   );
-  const view: ShipView | null = useMemo(
-    () => (cell && selectedShip ? shipView(grids, selectedShip.id, cell, loadAtNose) : null),
-    [grids, selectedShip, cell, loadAtNose]
-  );
+  const view: ShipView | null = useMemo(() => {
+    if (!cell || !selectedShip) return null;
+    const tight = shipView(grids, selectedShip.id, cell, loadAtNose);
+    // Center the ship in the panel without changing how Fit to window picks the cell size.
+    return placeViewInBox(tight, usable, Math.max(tight.height, maxHeight));
+  }, [grids, selectedShip, cell, loadAtNose, usable, maxHeight]);
   const panelOf = useCallback((gridId: string) => view?.panels.find((p) => p.grid.id === gridId), [view]);
 
   const selStack = layout.stacks.find((s) => s.id === selected) || null;
@@ -595,10 +597,6 @@ export function CargoGrid() {
       {approximate && (
         <p className="mt-1 text-[10px] text-accent/40">No grid data for this ship yet: one approximate hold, 4 cells high.</p>
       )}
-      {shipLayout?.assumed && (
-        <p className="mt-1 text-[10px] text-accent/40">Top-down layout: {shipLayout.assumed}</p>
-      )}
-
       {perStop.size > 0 && (
         <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
           {Array.from(perStop.entries()).map(([stop, scu]) => (
