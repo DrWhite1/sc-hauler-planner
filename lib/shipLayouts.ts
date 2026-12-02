@@ -145,7 +145,7 @@ function hullFamily(grids: Grid[], cols: number): GridPlacement[] | null {
 }
 
 function layoutHullB(grids: Grid[]): ShipLayout | null {
-  const p = hullFamily(grids, 8);
+  const p = hullFamily(grids, 4);
   if (!p || grids.length !== 16) return null;
   return finish("hull-b", grids, p);
 }

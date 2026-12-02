@@ -12,12 +12,14 @@ import {
 const { grids: hullB } = shipGrids("hull-b", 512);
 const hb = getShipLayout("hull-b", hullB);
 assert.equal(hb.placements.length, 16);
-assert.equal(hb.width, 16);
-assert.equal(hb.height, 16);
+assert.equal(hb.width, 8);
+assert.equal(hb.height, 32);
 assert.ok(hb.placements.every((p) => p.viewRot === 90));
-assert.ok(hb.placements.slice(0, 8).every((p) => p.sy === 0));
-assert.ok(hb.placements.slice(8).every((p) => p.sy === 8));
-assert.deepEqual(hb.placements.slice(0, 8).map((p) => p.sx), [0, 2, 4, 6, 8, 10, 12, 14]);
+for (let r = 0; r < 4; r++) {
+  const row = hb.placements.slice(r * 4, r * 4 + 4);
+  assert.ok(row.every((p) => p.sy === r * 8));
+  assert.deepEqual(row.map((p) => p.sx), [0, 2, 4, 6]);
+}
 assert.equal(displaySize(hullB[0], 90).dw, 2);
 assert.equal(displaySize(hullB[0], 90).dh, 8);
 
