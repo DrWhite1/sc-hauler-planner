@@ -3,8 +3,9 @@ import {
   BOX_SHAPES, footprint, footprintKey, sameFootprint, sizesOfFootprint, maxStack, shipGrids,
   inBounds, canPlace, collision, findSpot, autoPack, reconcile, moveStack, rotateStack,
   mergeStacks, moveTopBox, takeTopBox, addExtraBox, extractBoxes, extractBoxOfSize,
-  canStackOn, canAddSize, stackHeightCells, stackComposition, formatComposition,
-  stackLabelVariants, migrateSavedLayout, gridTotals, layoutTotal, stopTotals, layoutWarnings, boxesFor,
+  canStackOn, canAddSize, canPlaceTopper, findTopperCell, hasToppers, cellHeight, addToCell,
+  stackHeightCells, stackComposition, formatComposition, stackLabelVariants, stackAddableSizes,
+  migrateSavedLayout, gridTotals, layoutTotal, stopTotals, layoutWarnings, boxesFor, toppersOf,
 } from "../lib/cargoLayout.ts";
 import { boxBreakdown } from "../lib/containers.ts";
 
@@ -346,3 +347,136 @@ assert.equal(migrateSavedLayout({}), null);
 assert.equal(migrateSavedLayout({ stacks: [] }).stacks.length, 0);
 
 console.log("cargoLayout mixed-stack tests passed");
+
+// --- 1 SCU toppers on larger boxes ---
+const ironBayG = [iron.grids[0]]; // 20x6, height 6
+const eight = { id: "e8", gridId: iron.grids[0].id, x: 0, y: 0, rot: false, size: 8, boxes: [box("e8b", 8)] };
+const one = { id: "o1", gridId: iron.grids[0].id, x: 4, y: 0, rot: false, size: 1, boxes: [box("one", 1)] };
+const L1 = { stacks: [eight, one], overflow: [] };
+
+// A 1 on an 8 on the Ironclad (8 is 2 high, grid is 6) is OK
+assert.equal(canPlaceTopper(eight, 1, 0, 0, ironBayG), true);
+assert.equal(canPlaceTopper(eight, 1, 1, 1, ironBayG), true);
+assert.equal(canPlaceTopper(eight, 1, 2, 0, ironBayG), false); // outside 2x2
+r = mergeStacks(L1, ironBayG, "o1", "e8", false, { dx: 0, dy: 0 });
+assert.ok(r.ok, r.reason);
+const topped8 = r.layout.stacks.find((s) => s.id === "e8");
+assert.equal(r.layout.stacks.some((s) => s.id === "o1"), false);
+assert.equal(hasToppers(topped8), true);
+assert.equal(cellHeight(topped8, 0, 0), 3); // 2 + 1
+assert.equal(cellHeight(topped8, 1, 0), 2); // bare
+assert.equal(stackHeightCells(topped8), 3);
+assert.equal(layoutTotal(r.layout), 9);
+assert.ok(formatComposition(stackComposition(topped8)).includes("1"));
+assert.ok(stackAddableSizes(8).includes(1));
+
+// A 1 on a full-height Hull B 8 is rejected (8 already fills 2 cells)
+const hb8 = { id: "h8", gridId: hullB.grids[0].id, x: 0, y: 0, rot: false, size: 8, boxes: [box("hb8", 8)] };
+const hb1 = { id: "h1", gridId: hullB.grids[0].id, x: 2, y: 0, rot: false, size: 1, boxes: [box("hb1", 1)] };
+assert.equal(canPlaceTopper(hb8, 1, 0, 0, hullB.grids), false);
+assert.equal(mergeStacks({ stacks: [hb8, hb1], overflow: [] }, hullB.grids, "h1", "h8").ok, false);
+
+// Several 1s on a 32 (8x2 surface): one per cell, then a second layer on one cell
+const t32 = { id: "t32", gridId: iron.grids[0].id, x: 0, y: 0, rot: false, size: 32, boxes: [box("b32", 32)] };
+let pack1 = { stacks: [t32], overflow: [] };
+for (let i = 0; i < 16; i++) {
+  pack1.stacks.push({ id: `p${i}`, gridId: iron.grids[0].id, x: 8 + (i % 4), y: i % 6, rot: false, size: 1, boxes: [box(`p1-${i}`, 1)] });
+}
+let cur = pack1;
+for (let i = 0; i < 16; i++) {
+  const dx = i % 8, dy = Math.floor(i / 8);
+  const rr = mergeStacks(cur, ironBayG, `p${i}`, "t32", false, { dx, dy });
+  assert.ok(rr.ok, `1 #${i} at ${dx},${dy}: ${rr.reason}`);
+  cur = rr.layout;
+}
+const on32 = cur.stacks.find((s) => s.id === "t32");
+assert.equal(toppersOf(on32).length, 16);
+assert.equal(stackHeightCells(on32), 3); // 2 + one 1
+assert.equal(layoutTotal(cur), 32 + 16);
+// a 17th 1 stacks on cell (0,0) — still under 6
+cur.stacks.push({ id: "p16", gridId: iron.grids[0].id, x: 10, y: 0, rot: false, size: 1, boxes: [box("p1-16", 1)] });
+r = mergeStacks(cur, ironBayG, "p16", "t32", false, { dx: 0, dy: 0 });
+assert.ok(r.ok);
+assert.equal(cellHeight(r.layout.stacks.find((s) => s.id === "t32"), 0, 0), 4);
+
+// Moving the base takes the 1s with it
+const movedBase = moveStack(r.layout, ironBayG, "t32", iron.grids[0].id, 4, 2, false);
+assert.ok(movedBase.ok, movedBase.reason);
+const afterMove = movedBase.layout.stacks.find((s) => s.id === "t32");
+assert.deepEqual([afterMove.x, afterMove.y], [4, 2]);
+assert.equal(toppersOf(afterMove).length, 16);
+assert.equal(cellHeight(afterMove, 0, 0), 4);
+// rotate remaps toppers invertibly (transpose). Use an 8 (2x2 still fits when rotated).
+const eightRot = { stacks: [{ id: "er", gridId: iron.grids[0].id, x: 0, y: 0, rot: false, size: 8, boxes: [box("erb", 8)] }], overflow: [] };
+addToCell(eightRot.stacks[0], 1, 0, [box("er1", 1)]);
+const rot1 = moveStack(eightRot, ironBayG, "er", iron.grids[0].id, 0, 0, true);
+assert.ok(rot1.ok, rot1.reason);
+const rotS = rot1.layout.stacks.find((s) => s.id === "er");
+assert.equal(rotS.rot, true);
+assert.equal(cellHeight(rotS, 1, 0), 2); // transposed away
+assert.equal(cellHeight(rotS, 0, 1), 3); // (1,0) -> (0,1)
+const rot2 = moveStack(rot1.layout, ironBayG, "er", iron.grids[0].id, 0, 0, false);
+assert.ok(rot2.ok);
+assert.equal(cellHeight(rot2.layout.stacks.find((s) => s.id === "er"), 1, 0), 3);
+assert.equal(cellHeight(rot2.layout.stacks.find((s) => s.id === "er"), 0, 1), 2);
+// moving an 8+1 onto a 2-high Hull B grid is rejected
+const with1 = mergeStacks(L1, ironBayG, "o1", "e8", false, { dx: 0, dy: 0 });
+assert.ok(with1.ok);
+r = moveStack(with1.layout, hullB.grids, "e8", hullB.grids[0].id, 0, 0, false);
+assert.equal(r.ok, false);
+
+// Take top / extract remove 1s first
+r = takeTopBox(with1.layout, ironBayG, "e8", true, ids);
+assert.ok(r.ok);
+assert.equal(r.layout.stacks.find((s) => s.id === r.stackId).boxes[0].size, 1);
+assert.equal(hasToppers(r.layout.stacks.find((s) => s.id === "e8")), false);
+const ex1 = extractBoxes(with1.layout, "e8", 1);
+assert.equal(ex1.removed[0].size, 1);
+assert.equal(ex1.layout.stacks.find((s) => s.id === "e8").boxes.map((b) => b.size).join(), "8");
+
+// Auto-pack: leftover 1 sits on the same-stop 8, not on a new floor tile
+const ap = autoPack(
+  [{ legKey: "Z", missionId: "mZ", stop: "Ruin", deliverOrder: 1, boxes: [{ size: 8, count: 1 }, { size: 1, count: 1 }] }],
+  iron.grids
+);
+assert.equal(ap.overflow.length, 0);
+assert.equal(ap.stacks.length, 1);
+assert.equal(hasToppers(ap.stacks[0]), true);
+assert.equal(layoutTotal(ap), 9);
+// and not on a different-stop stack
+const ap2 = autoPack(
+  [
+    { legKey: "A", missionId: "mA", stop: "Ruin", deliverOrder: 1, boxes: [{ size: 1, count: 1 }] },
+    { legKey: "B", missionId: "mB", stop: "Orbituary", deliverOrder: 2, boxes: [{ size: 8, count: 1 }] },
+  ],
+  iron.grids
+);
+assert.equal(ap2.stacks.length, 2);
+assert.ok(ap2.stacks.every((s) => !hasToppers(s) || s.boxes[0].stop === toppersOf(s)[0].boxes[0].stop));
+
+// Burial: a later-delivery 1 on an earlier-delivery 8 warns
+const early8 = { ...box("early8", 8), stop: "Ruin", missionId: "mA", legKey: "A" };
+const late1 = { ...box("late1", 1), stop: "Orbituary", missionId: "mB", legKey: "B" };
+const bury1 = {
+  stacks: [
+    { id: "b8", gridId: "g0", x: 0, y: 0, rot: false, size: 8, boxes: [early8] },
+    { id: "b1", gridId: "g0", x: 4, y: 0, rot: false, size: 1, boxes: [late1] },
+  ],
+  overflow: [],
+};
+r = mergeStacks(bury1, G, "b1", "b8", false, { dx: 0, dy: 0 });
+assert.ok(r.ok);
+assert.ok(layoutWarnings(r.layout, orders).some((w) => w.includes("Ruin") && w.includes("Orbituary")));
+
+// Older saved layouts with no toppers field still load
+const oldNoTop = migrateSavedLayout({
+  stacks: [{ id: "old", gridId: "g0", x: 1, y: 1, rot: false, size: 8, boxes: boxesFor({ legKey: "L", missionId: "m", stop: "A", deliverOrder: 1, boxes: [{ size: 8, count: 1 }] }) }],
+  removed: [],
+  at: 1,
+});
+assert.ok(oldNoTop);
+assert.equal(hasToppers(oldNoTop.stacks[0]), false);
+rec = reconcile(oldNoTop.stacks, [{ legKey: "L", missionId: "m", stop: "A", deliverOrder: 1, boxes: [{ size: 8, count: 1 }] }], G);
+assert.equal(layoutTotal(rec), 8);
+
+console.log("cargoLayout 1-SCU topper tests passed");

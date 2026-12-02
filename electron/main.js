@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, desktopCapturer } = require("electron");
+const { app, BrowserWindow, ipcMain, session, desktopCapturer, Menu } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const https = require("https");
@@ -14,6 +14,7 @@ function createWindow() {
     minHeight: 700,
     backgroundColor: "#07080a",
     title: "SC Hauler Planner",
+    autoHideMenuBar: true,
     icon: process.platform === "linux" ? path.join(__dirname, "icon.png") : undefined,
     webPreferences: {
       nodeIntegration: false,
@@ -21,6 +22,25 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
     },
   });
+
+  // Hide File/Edit/View/Window/Help, but keep a hidden Edit menu so Ctrl/Cmd+C/V/X/A still work in inputs.
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+    ])
+  );
+  win.setMenuBarVisibility(false);
 
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(permission === "media" || permission === "microphone");

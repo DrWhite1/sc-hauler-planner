@@ -1,51 +1,85 @@
-// Screen layout for the cargo grid panels: one panel per ship grid, flowed left to right and
-// wrapped to the available width. Pure, so it can be tested without a browser.
+// Screen layout for the cargo grid: a top-down ship view (nose at the top, tail at the bottom).
+// Pure, so it can be tested without a browser.
 
 import type { Grid } from "./cargoLayout";
+import {
+  displaySize,
+  getShipLayout,
+  viewToLocalCell,
+  type GridPlacement,
+  type ShipLayout,
+} from "./shipLayouts";
 
-export const LABEL_H = 14; // panel caption
-export const GAP = 8; // between panels
-export const EDGE = 4; // door marker margin on both sides of a panel
+export const LABEL_H = 16;
+export const EDGE = 8;
 
-export type PanelPos = { grid: Grid; x: number; y: number }; // x/y = top-left of the cell area
+export type PanelPos = {
+  grid: Grid;
+  placement: GridPlacement;
+  x: number; // pixel top-left of the display cell area
+  y: number;
+  dw: number;
+  dh: number;
+};
 
-export function flowPanels(grids: Grid[], cell: number, maxWidth: number) {
-  const panels: PanelPos[] = [];
-  let x = 0;
-  let y = 0;
-  let rowH = 0;
-  let width = 0;
-  for (const g of grids) {
-    const pw = g.cols * cell + EDGE * 2;
-    const ph = LABEL_H + g.rows * cell;
-    if (x > 0 && x + pw > maxWidth) {
-      x = 0;
-      y += rowH + GAP;
-      rowH = 0;
-    }
-    panels.push({ grid: g, x: x + EDGE, y: y + LABEL_H });
-    x += pw + GAP;
-    width = Math.max(width, x - GAP);
-    rowH = Math.max(rowH, ph);
-  }
-  return { panels, width: Math.ceil(width), height: Math.ceil(y + rowH) };
+export type ShipView = {
+  layout: ShipLayout;
+  panels: PanelPos[];
+  outline: { x: number; y: number }[];
+  originX: number; // pixel origin of ship-cell (0,0)
+  originY: number;
+  width: number;
+  height: number;
+  cell: number;
+};
+
+export function shipView(grids: Grid[], shipId: string, cell: number, _loadAtNose = true): ShipView {
+  const layout = getShipLayout(shipId, grids);
+  const xs = layout.outline.map((p) => p.x);
+  const ys = layout.outline.map((p) => p.y);
+  const minX = Math.min(0, ...xs);
+  const minY = Math.min(0, ...ys);
+  const maxX = Math.max(layout.width, ...xs);
+  const maxY = Math.max(layout.height, ...ys);
+  const originX = EDGE + (-minX) * cell;
+  const originY = LABEL_H + EDGE + (-minY) * cell;
+  const panels: PanelPos[] = layout.placements.map((p) => {
+    const grid = grids[p.gridIndex];
+    const { dw, dh } = displaySize(grid, p.viewRot);
+    return {
+      grid,
+      placement: p,
+      x: originX + p.sx * cell,
+      y: originY + p.sy * cell,
+      dw,
+      dh,
+    };
+  });
+  const outline = layout.outline.map((p) => ({
+    x: originX + p.x * cell,
+    y: originY + p.y * cell,
+  }));
+  const width = Math.ceil(originX + maxX * cell + EDGE);
+  // Extra LABEL_H at the bottom so the TAIL caption is not clipped.
+  const height = Math.ceil(originY + maxY * cell + EDGE + LABEL_H);
+  return { layout, panels, outline, originX, originY, width, height, cell };
 }
 
-// Biggest whole-pixel cell size where every panel fits the width and the total fits the height.
-export function fitCell(grids: Grid[], maxWidth: number, maxHeight: number): number {
+export function fitCell(grids: Grid[], shipId: string, maxWidth: number, maxHeight: number): number {
   for (let c = 40; c > 2; c--) {
-    const f = flowPanels(grids, c, maxWidth);
-    if (f.width <= maxWidth && f.height <= maxHeight) return c;
+    const v = shipView(grids, shipId, c, true);
+    if (v.width <= maxWidth && v.height <= maxHeight) return c;
   }
   return 2;
 }
 
-// Pixel -> grid cell. `null` when the point is not over a grid.
-export function hitCell(panels: PanelPos[], cell: number, px: number, py: number) {
-  for (const p of panels) {
-    const cx = Math.floor((px - p.x) / cell);
-    const cy = Math.floor((py - p.y) / cell);
-    if (cx >= 0 && cy >= 0 && cx < p.grid.cols && cy < p.grid.rows) return { gridId: p.grid.id, x: cx, y: cy };
+// Pixel -> local grid cell. `null` when the point is not over a grid.
+export function hitCell(view: ShipView, px: number, py: number, loadAtNose: boolean) {
+  const vx = Math.floor((px - view.originX) / view.cell);
+  const vy = Math.floor((py - view.originY) / view.cell);
+  for (const p of view.panels) {
+    const local = viewToLocalCell(p.placement, p.grid, vx, vy, loadAtNose);
+    if (local) return { gridId: p.grid.id, x: local.lx, y: local.ly };
   }
   return null;
 }

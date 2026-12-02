@@ -7,17 +7,20 @@ import { buildPackingOrder } from "@/lib/packing";
 import { boxBreakdown } from "@/lib/containers";
 import {
   addExtraBox,
+  allBoxes,
   autoPack,
   boxHeight,
   boxesHeight,
   canAddSize,
   canPlace,
+  canPlaceTopper,
   canStackOn,
   extractBoxOfSize,
   extractBoxes,
   footprint,
   formatComposition,
   gridTotals,
+  hasToppers,
   layoutTotal,
   layoutWarnings,
   mergeStacks,
@@ -27,7 +30,7 @@ import {
   reconcile,
   rotateStack,
   shipGrids,
-  sizesOfFootprint,
+  stackAddableSizes,
   stackAt,
   stackComposition,
   stackHeightCells,
@@ -36,6 +39,7 @@ import {
   stackStops,
   stopTotals,
   takeTopBox,
+  toppersOf,
   type Box,
   type BoxSize,
   type Grid,
@@ -44,7 +48,8 @@ import {
   type Result,
   type Stack,
 } from "@/lib/cargoLayout";
-import { fitCell, flowPanels, hitCell, LABEL_H, type PanelPos } from "@/lib/gridView";
+import { fitCell, hitCell, shipView, type PanelPos, type ShipView } from "@/lib/gridView";
+import { localRectToView, orderGridsForPacking, getShipLayout } from "@/lib/shipLayouts";
 
 const COLORS = ["#4a9d7a", "#d4a84b", "#5b8fc7", "#c47a7a", "#8b7ab8", "#6ab09a"];
 const EMPTY = "#12161c";
@@ -83,7 +88,8 @@ function usePanelSize() {
 
 type Drag = {
   stackId: string;
-  topOnly: boolean; // Shift held: move only the top box
+  topOnly: boolean; // Shift held: move only the top box (1 SCU on top first)
+  fromCell?: { dx: number; dy: number }; // local cell a 1 SCU is being peeled from
   rot: boolean;
   offX: number;
   offY: number;
@@ -190,15 +196,25 @@ export function CargoGrid() {
   );
   const saved = runKey ? migrateSavedLayout(cargoLayouts[runKey]) ?? undefined : undefined;
 
+  const loadAtNose = doorRight;
+  const shipLayout = useMemo(
+    () => (selectedShip ? getShipLayout(selectedShip.id, grids) : null),
+    [selectedShip, grids]
+  );
+  const packGrids = useMemo(
+    () => (shipLayout ? orderGridsForPacking(grids, shipLayout, loadAtNose) : grids),
+    [grids, shipLayout, loadAtNose]
+  );
+  // Local packing always treats high-x as the door; the view maps that to the nose or the tail.
   const layout: Layout = useMemo(
-    () => (saved ? reconcile(saved.stacks, inputs, grids, saved.removed, doorRight) : autoPack(inputs, grids, doorRight)),
-    [saved, inputs, grids, doorRight]
+    () => (saved ? reconcile(saved.stacks, inputs, packGrids, saved.removed, true) : autoPack(inputs, packGrids, true)),
+    [saved, inputs, packGrids]
   );
 
   const stopColor = useMemo(() => {
     const map = new Map<string, string>();
     const stops = [...stopOrder];
-    for (const s of layout.stacks) for (const b of s.boxes) if (!stops.includes(b.stop)) stops.push(b.stop);
+    for (const s of layout.stacks) for (const b of allBoxes(s)) if (!stops.includes(b.stop)) stops.push(b.stop);
     stops.forEach((s, i) => map.set(s, COLORS[i % COLORS.length]));
     return map;
   }, [stopOrder, layout]);
@@ -224,11 +240,19 @@ export function CargoGrid() {
   // Panel geometry
   const usable = Math.max(40, width - 4);
   const cell = useMemo(
-    () => (grids.length === 0 || width <= 0 ? 0 : gridFit ? fitCell(grids, usable, maxHeight) : ACTUAL_CELL),
-    [grids, usable, maxHeight, gridFit, width]
+    () =>
+      grids.length === 0 || width <= 0 || !selectedShip
+        ? 0
+        : gridFit
+          ? fitCell(grids, selectedShip.id, usable, maxHeight)
+          : ACTUAL_CELL,
+    [grids, usable, maxHeight, gridFit, width, selectedShip]
   );
-  const flow = useMemo(() => (cell ? flowPanels(grids, cell, usable) : null), [grids, cell, usable]);
-  const panelOf = useCallback((gridId: string) => flow?.panels.find((p) => p.grid.id === gridId), [flow]);
+  const view: ShipView | null = useMemo(
+    () => (cell && selectedShip ? shipView(grids, selectedShip.id, cell, loadAtNose) : null),
+    [grids, selectedShip, cell, loadAtNose]
+  );
+  const panelOf = useCallback((gridId: string) => view?.panels.find((p) => p.grid.id === gridId), [view]);
 
   const selStack = layout.stacks.find((s) => s.id === selected) || null;
   useEffect(() => {
@@ -246,29 +270,41 @@ export function CargoGrid() {
   // ---------- drawing ----------
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !flow || !cell) return;
+    if (!canvas || !view || !cell) return;
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    canvas.width = Math.ceil(flow.width * dpr);
-    canvas.height = Math.ceil(flow.height * dpr);
-    canvas.style.width = `${flow.width}px`;
-    canvas.style.height = `${flow.height}px`;
+    canvas.width = Math.ceil(view.width * dpr);
+    canvas.height = Math.ceil(view.height * dpr);
+    canvas.style.width = `${view.width}px`;
+    canvas.style.height = `${view.height}px`;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, flow.width, flow.height);
+    ctx.clearRect(0, 0, view.width, view.height);
     const totals = gridTotals(layout, grids);
 
-    for (const p of flow.panels) drawPanel(ctx, p, cell, totals.get(p.grid.id) || 0, doorRight);
+    drawOutline(ctx, view);
+    for (const p of view.panels) drawPanel(ctx, p, cell, totals.get(p.grid.id) || 0, loadAtNose);
 
     for (const s of layout.stacks) {
       const p = panelOf(s.gridId);
       if (!p) continue;
       const dragging = drag?.moved && drag.stackId === s.id;
-      drawStack(ctx, p, s, cell, stopColor, {
+      drawStack(ctx, p, s, cell, stopColor, loadAtNose, {
         selected: s.id === selected,
         dim: dragging && !drag.topOnly,
         mergeTarget: !!drag?.moved && drag.over === s.id && drag.valid,
       });
+      if (drag?.moved && drag.over === s.id && drag.valid && drag.hit && drag.hit.gridId === s.gridId) {
+        const dx = drag.hit.x - s.x;
+        const dy = drag.hit.y - s.y;
+        const f = footprint(s.size, s.rot);
+        if (dx >= 0 && dy >= 0 && dx < f.w && dy < f.h) {
+          const pr = cellPixels(p, cell, s.x + dx, s.y + dy, 1, 1, loadAtNose);
+          ctx.strokeStyle = "#7fe0b0";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(pr.x + 1, pr.y + 1, pr.w - 2, pr.h - 2);
+        }
+      }
     }
 
     // Drag ghost
@@ -277,30 +313,35 @@ export function CargoGrid() {
       const p = panelOf(drag.target.gridId);
       if (src && p) {
         const f = footprint(src.size, drag.rot);
-        const x = p.x + drag.target.x * cell;
-        const y = p.y + drag.target.y * cell;
+        const pr = cellPixels(p, cell, drag.target.x, drag.target.y, f.w, f.h, loadAtNose);
         ctx.fillStyle = drag.valid ? "rgba(74,157,122,0.35)" : "rgba(196,90,90,0.35)";
-        ctx.fillRect(x, y, f.w * cell, f.h * cell);
+        ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
         ctx.strokeStyle = drag.valid ? "#4a9d7a" : "#c45a5a";
         ctx.lineWidth = 2;
-        ctx.strokeRect(x + 1, y + 1, f.w * cell - 2, f.h * cell - 2);
+        ctx.strokeRect(pr.x + 1, pr.y + 1, pr.w - 2, pr.h - 2);
       }
     }
-  }, [flow, cell, layout, grids, stopColor, selected, drag, doorRight, panelOf]);
+  }, [view, cell, layout, grids, stopColor, selected, drag, loadAtNose, panelOf]);
 
   // ---------- pointer interaction ----------
   const pointerCell = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    return flow ? hitCell(flow.panels, cell, e.clientX - rect.left, e.clientY - rect.top) : null;
+    return view ? hitCell(view, e.clientX - rect.left, e.clientY - rect.top, loadAtNose) : null;
   };
 
   const evaluate = (d: Drag, hit: { gridId: string; x: number; y: number } | null): Drag => {
     const src = layout.stacks.find((s) => s.id === d.stackId);
     if (!src || !hit) return { ...d, target: null, over: null, valid: false, hit: null };
     const under = stackAt(layout.stacks, hit.gridId, hit.x, hit.y);
-    const moving = d.topOnly ? src.boxes.slice(-1) : src.boxes;
-    const moveSize = moving[0].size;
+    const peelingOne = !!(d.topOnly && hasToppers(src));
+    const moving = peelingOne ? [{ size: 1 as BoxSize }] : d.topOnly ? src.boxes.slice(-1) : src.boxes;
+    const moveSize = (peelingOne ? 1 : moving[0].size) as BoxSize;
+    const dropOnes = peelingOne || (src.size === 1 && moving.every((b) => b.size === 1));
     if (under && under.id !== src.id) {
+      if (dropOnes) {
+        const cell = { dx: hit.x - under.x, dy: hit.y - under.y };
+        return { ...d, hit, target: hit, over: under.id, valid: canPlaceTopper(under, moving.length, cell.dx, cell.dy, grids) };
+      }
       return { ...d, hit, target: hit, over: under.id, valid: canStackOn(under, moving, grids) };
     }
     const f = footprint(moveSize, d.rot);
@@ -309,7 +350,8 @@ export function CargoGrid() {
     const g = grids.find((q) => q.id === hit.gridId)!;
     const target = { gridId: hit.gridId, x: hit.x - offX, y: hit.y - offY };
     const ignore = d.topOnly ? [] : [src.id];
-    const valid = canPlace(layout.stacks, g, moveSize, target.x, target.y, d.rot, ignore) && boxesHeight(moving) <= g.height;
+    const tall = peelingOne || d.topOnly ? boxesHeight(moving) : stackHeightCells(src);
+    const valid = canPlace(layout.stacks, g, moveSize, target.x, target.y, d.rot, ignore) && tall <= g.height;
     return { ...d, hit, target, over: null, valid };
   };
 
@@ -319,12 +361,15 @@ export function CargoGrid() {
     setSelected(s ? s.id : null);
     if (!s || e.button !== 0 || !hit) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    const fromCell = { dx: hit.x - s.x, dy: hit.y - s.y };
+    const onOne = toppersOf(s).some((t) => t.dx === fromCell.dx && t.dy === fromCell.dy && t.boxes.length > 0);
     setDrag({
       stackId: s.id,
-      topOnly: e.shiftKey && s.boxes.length > 1,
+      topOnly: e.shiftKey && (hasToppers(s) || s.boxes.length > 1),
+      fromCell: e.shiftKey && onOne ? fromCell : undefined,
       rot: s.rot,
-      offX: hit.x - s.x,
-      offY: hit.y - s.y,
+      offX: fromCell.dx,
+      offY: fromCell.dy,
       startX: e.clientX,
       startY: e.clientY,
       moved: false,
@@ -343,24 +388,32 @@ export function CargoGrid() {
       return;
     }
     const s = hit ? stackAt(layout.stacks, hit.gridId, hit.x, hit.y) : null;
-    if (!s) return setHover(hit ? "Empty" : "");
+    if (!hit || !s) return setHover(hit ? "Empty" : "");
     const g = grids.find((q) => q.id === s.gridId)!;
-    const extras = s.boxes.filter((b) => b.extra).length;
+    const extras = allBoxes(s).filter((b) => b.extra).length;
     const stops = stackStops(s);
+    const ones = toppersOf(s).reduce((n, t) => n + t.boxes.length, 0);
+    const at = toppersOf(s).find((t) => t.dx === hit.x - s.x && t.dy === hit.y - s.y);
     setHover(
       `${formatComposition(stackComposition(s))} = ${stackScu(s)} SCU · ${stackHeightCells(s)}/${g.height} high` +
+        (ones ? ` · ${ones}×1 on top` : "") +
+        (at ? ` · this cell: ${at.boxes.length}×1` : "") +
         (extras ? ` · ${extras} extra` : "") +
-        `\n${stops.map((st) => labels.get(s.boxes.find((b) => b.stop === st)!.legKey) || st).join(" · ")}`
+        `\n${stops.map((st) => labels.get(allBoxes(s).find((b) => b.stop === st)!.legKey) || st).join(" · ")}`
     );
   };
 
   const finishDrag = (d: Drag) => {
     if (!d.moved) return;
     if (!d.target) return setMsg("Drop it on a grid");
-    if (d.over) return void commit(mergeStacks(layout, grids, d.stackId, d.over, d.topOnly));
+    if (d.over) {
+      const dst = layout.stacks.find((s) => s.id === d.over);
+      const cell = d.hit && dst ? { dx: d.hit.x - dst.x, dy: d.hit.y - dst.y } : undefined;
+      return void commit(mergeStacks(layout, grids, d.stackId, d.over, d.topOnly, cell, d.fromCell));
+    }
     if (!d.valid) return setMsg("Doesn't fit there");
     const r = d.topOnly
-      ? moveTopBox(layout, grids, d.stackId, d.target.gridId, d.target.x, d.target.y, d.rot)
+      ? moveTopBox(layout, grids, d.stackId, d.target.gridId, d.target.x, d.target.y, d.rot, undefined, d.fromCell)
       : moveStack(layout, grids, d.stackId, d.target.gridId, d.target.x, d.target.y, d.rot);
     commit(r);
   };
@@ -435,9 +488,9 @@ export function CargoGrid() {
             type="button"
             className={btn}
             onClick={() => setGridDoorRight(!doorRight)}
-            title="Which edge of each grid the door / ramp is on. First delivery is packed nearest the door. Ironclad: front ramp assumed."
+            title="Load at the nose (top) or the tail (bottom). First delivery is packed nearest the door. Ironclad: front ramp at the nose."
           >
-            Door {doorRight ? "→" : "←"}
+            Load at {doorRight ? "nose" : "tail"}
           </button>
           <button
             type="button"
@@ -452,7 +505,7 @@ export function CargoGrid() {
             Reset to auto layout
           </button>
         </div>
-        <span className="text-accent/30">square = 1 SCU cell · drag to move · R rotate · Shift-drag top box</span>
+        <span className="text-accent/30">nose up · square = 1 SCU cell · drag to move (1s on top come along) · R rotate · Shift-drag a 1 SCU off the top</span>
       </div>
 
       <div ref={panelRef} className="w-full">
@@ -483,11 +536,11 @@ export function CargoGrid() {
             {formatComposition(stackComposition(selStack))} = {stackScu(selStack)} SCU · {stackHeightCells(selStack)}/{selGrid.height} high · {selGrid.label}
           </span>
           <span className="text-accent/40 truncate max-w-[14rem]">
-            {stackStops(selStack).map((st) => labels.get(selStack.boxes.find((b) => b.stop === st)!.legKey) || st).join(" · ")}
+            {stackStops(selStack).map((st) => labels.get(allBoxes(selStack).find((b) => b.stop === st)!.legKey) || st).join(" · ")}
           </span>
           <span className="flex-1" />
           <span className="inline-flex rounded border border-elevated overflow-hidden" role="group" aria-label="Box size">
-            {sizesOfFootprint(selStack.size).map((sz) => (
+            {stackAddableSizes(selStack.size).map((sz) => (
               <button
                 key={sz}
                 type="button"
@@ -503,10 +556,10 @@ export function CargoGrid() {
           <button type="button" className={btn} title={`Count an extra ${pickSize} SCU box (spare / extra pickup)`} disabled={!canAddSize(selStack, pickSize, grids)} onClick={() => commit(addExtraBox(layout, grids, selStack.id, pickSize))}>
             + box
           </button>
-          <button type="button" className={btn} title={`Remove the topmost ${pickSize} SCU box`} disabled={!selStack.boxes.some((b) => b.size === pickSize)} onClick={() => { const r = extractBoxOfSize(layout, selStack.id, pickSize); commit(r, r.removed); }}>
+          <button type="button" className={btn} title={`Remove the topmost ${pickSize} SCU box`} disabled={!allBoxes(selStack).some((b) => b.size === pickSize)} onClick={() => { const r = extractBoxOfSize(layout, selStack.id, pickSize); commit(r, r.removed); }}>
             − box
           </button>
-          <button type="button" className={btn} title="Split the top box off into its own tile" disabled={selStack.boxes.length < 2} onClick={() => commit(takeTopBox(layout, grids, selStack.id, doorRight))}>
+          <button type="button" className={btn} title="Split the top box off into its own tile (1 SCU on top first)" disabled={!hasToppers(selStack) && selStack.boxes.length < 2} onClick={() => commit(takeTopBox(layout, packGrids, selStack.id, true))}>
             Take top box
           </button>
           <button type="button" className={btn} title="Rotate 90° (R)" onClick={() => commit(rotateStack(layout, grids, selStack.id))}>
@@ -516,13 +569,13 @@ export function CargoGrid() {
             <input
               type="number"
               min={1}
-              max={selStack.boxes.length}
-              value={Math.min(extractN, selStack.boxes.length)}
+              max={allBoxes(selStack).length}
+              value={Math.min(extractN, allBoxes(selStack).length)}
               onChange={(e) => setExtractN(Math.max(1, Number(e.target.value) || 1))}
               className="w-10 bg-ink border border-elevated rounded px-1 py-0.5 text-accent/80 tabular-nums"
               aria-label="Boxes to extract"
             />
-            <button type="button" className={btn} title="Take boxes off this tile (delivered / unloaded)" onClick={() => { const r = extractBoxes(layout, selStack.id, Math.min(extractN, selStack.boxes.length)); commit(r, r.removed); }}>
+            <button type="button" className={btn} title="Take boxes off this tile (delivered / unloaded; 1s on top first)" onClick={() => { const r = extractBoxes(layout, selStack.id, Math.min(extractN, allBoxes(selStack).length)); commit(r, r.removed); }}>
               Extract
             </button>
           </span>
@@ -535,6 +588,9 @@ export function CargoGrid() {
       ))}
       {approximate && (
         <p className="mt-1 text-[10px] text-accent/40">No grid data for this ship yet: one approximate hold, 4 cells high.</p>
+      )}
+      {shipLayout?.assumed && (
+        <p className="mt-1 text-[10px] text-accent/40">Top-down layout: {shipLayout.assumed}</p>
       )}
 
       {perStop.size > 0 && (
@@ -556,43 +612,82 @@ export function CargoGrid() {
 
 // ---------- canvas helpers ----------
 
-function drawPanel(ctx: CanvasRenderingContext2D, p: PanelPos, c: number, used: number, doorRight: boolean) {
-  const g = p.grid;
-  const w = g.cols * c;
-  const h = g.rows * c;
+
+function cellPixels(p: PanelPos, c: number, lx: number, ly: number, w: number, h: number, loadAtNose: boolean) {
+  const r = localRectToView(p.placement, p.grid, lx, ly, w, h, loadAtNose);
+  return {
+    x: p.x + (r.vx - p.placement.sx) * c,
+    y: p.y + (r.vy - p.placement.sy) * c,
+    w: r.vw * c,
+    h: r.vh * c,
+  };
+}
+
+function drawOutline(ctx: CanvasRenderingContext2D, view: ShipView) {
+  const pts = view.outline;
+  if (pts.length < 3) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(212,168,75,0.04)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(212,168,75,0.28)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // Ramp notch at the nose (top of the outline)
+  const tip = pts.reduce((a, b) => (b.y < a.y ? b : a), pts[0]);
+  ctx.fillStyle = "rgba(212,168,75,0.45)";
+  ctx.fillRect(tip.x - 10, tip.y - 2, 20, 3);
+  ctx.font = "9px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillStyle = "rgba(230,224,210,0.45)";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText("NOSE", tip.x, tip.y - 5);
+  const tailY = Math.max(...pts.map((p) => p.y));
+  const midX = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+  ctx.textBaseline = "top";
+  ctx.fillText("TAIL", midX, tailY + 4);
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
+}
+
+function drawPanel(ctx: CanvasRenderingContext2D, p: PanelPos, c: number, used: number, loadAtNose: boolean) {
+  const w = p.dw * c;
+  const h = p.dh * c;
   ctx.fillStyle = EMPTY;
   ctx.fillRect(p.x, p.y, w, h);
   if (c >= 6) {
     ctx.strokeStyle = LINE;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let i = 1; i < g.cols; i++) {
+    for (let i = 1; i < p.dw; i++) {
       ctx.moveTo(p.x + i * c + 0.5, p.y);
       ctx.lineTo(p.x + i * c + 0.5, p.y + h);
     }
-    for (let j = 1; j < g.rows; j++) {
+    for (let j = 1; j < p.dh; j++) {
       ctx.moveTo(p.x, p.y + j * c + 0.5);
       ctx.lineTo(p.x + w, p.y + j * c + 0.5);
     }
     ctx.stroke();
   }
-  // Door marker on the door edge
-  ctx.fillStyle = hexA(GOLD, 0.6);
-  const dh = Math.min(h, Math.max(8, h * 0.4));
-  ctx.fillRect(doorRight ? p.x + w + 1 : p.x - 4, p.y + (h - dh) / 2, 3, dh);
-  // Caption: the longest variant that fits
-  ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
-  ctx.textBaseline = "alphabetic";
-  const variants = [
-    `${g.label} · ${g.cols}×${g.rows} · ${g.height} high · ${used}/${g.scu} SCU`,
-    `${g.label} · ${used}/${g.scu} SCU`,
-    `${used}/${g.scu}`,
-    `${used}`,
-  ];
-  const text = variants.find((v) => ctx.measureText(v).width <= w + 6) || "";
-  ctx.fillStyle = used > 0 ? "rgba(230,224,210,0.7)" : "rgba(230,224,210,0.35)";
-  ctx.fillText(text, p.x, p.y - 4);
-  void LABEL_H;
+  ctx.strokeStyle = "rgba(212,168,75,0.18)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(p.x + 0.5, p.y + 0.5, w - 1, h - 1);
+  // Door edge of this grid (toward the nose or the tail)
+  ctx.fillStyle = hexA(GOLD, 0.55);
+  if (loadAtNose) ctx.fillRect(p.x + w * 0.15, p.y - 2, w * 0.7, 2);
+  else ctx.fillRect(p.x + w * 0.15, p.y + h, w * 0.7, 2);
+  if (c >= 8) {
+    ctx.font = "9px ui-sans-serif, system-ui, sans-serif";
+    ctx.textBaseline = "alphabetic";
+    const variants = [`${used}/${p.grid.scu}`, `${used}`];
+    const text = variants.find((v) => ctx.measureText(v).width <= w - 2) || "";
+    if (text) {
+      ctx.fillStyle = used > 0 ? "rgba(230,224,210,0.55)" : "rgba(230,224,210,0.28)";
+      ctx.fillText(text, p.x + 2, p.y + 10);
+    }
+  }
 }
 
 function drawStack(
@@ -601,14 +696,16 @@ function drawStack(
   s: Stack,
   c: number,
   colors: Map<string, string>,
+  loadAtNose: boolean,
   o: { selected: boolean; dim?: boolean; mergeTarget: boolean }
 ) {
   const f = footprint(s.size, s.rot);
   const inset = c >= 8 ? 1.5 : 0.5;
-  const x = p.x + s.x * c + inset;
-  const y = p.y + s.y * c + inset;
-  const w = f.w * c - inset * 2;
-  const h = f.h * c - inset * 2;
+  const r = cellPixels(p, c, s.x, s.y, f.w, f.h, loadAtNose);
+  const x = r.x + inset;
+  const y = r.y + inset;
+  const w = r.w - inset * 2;
+  const h = r.h - inset * 2;
   const used = stackHeightCells(s);
   const frac = Math.min(1, used / p.grid.height);
 
@@ -618,19 +715,17 @@ function drawStack(
     ctx.fillStyle = colors.get(s.boxes[0]?.stop) || COLORS[0];
     ctx.fillRect(x, y, w, h);
   } else {
-    // Mixed delivery stops: horizontal stripes, bottom to top, sized by box height.
     let yCursor = y + h;
+    const baseH = s.boxes.reduce((n, b) => n + boxHeight(b.size), 0) || used;
     for (const b of s.boxes) {
-      const bh = (boxHeight(b.size) / used) * h;
+      const bh = (boxHeight(b.size) / baseH) * h;
       yCursor -= bh;
       ctx.fillStyle = colors.get(b.stop) || COLORS[0];
       ctx.fillRect(x, yCursor, w, bh + 0.5);
     }
   }
-  // Darker the taller the stack
   ctx.fillStyle = `rgba(0,0,0,${0.5 * frac})`;
   ctx.fillRect(x, y, w, h);
-  // Height bar uses the sum of box heights
   if (c >= 6) {
     const bw = Math.max(2, Math.min(4, c * 0.18));
     ctx.fillStyle = "rgba(0,0,0,0.45)";
@@ -639,7 +734,7 @@ function drawStack(
     const bh = (h - 2) * frac;
     ctx.fillRect(x + 1, y + 1 + (h - 2 - bh), bw, bh);
   }
-  if (s.boxes.some((b) => b.extra)) {
+  if (allBoxes(s).some((b) => b.extra)) {
     ctx.setLineDash([3, 2]);
     ctx.strokeStyle = "rgba(255,255,255,0.8)";
     ctx.lineWidth = 1;
@@ -651,7 +746,6 @@ function drawStack(
     ctx.lineWidth = 2;
     ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
   }
-  // Label: composition ("8×2 + 4") preferred over total-only; compact / two-line on narrow tiles
   const font = (px: number) => `600 ${px}px ui-sans-serif, system-ui, sans-serif`;
   const text = (t: string, cx: number, cy: number) => {
     ctx.fillStyle = "rgba(0,0,0,0.5)";
@@ -702,5 +796,40 @@ function drawStack(
   }
   ctx.textAlign = "start";
   ctx.textBaseline = "alphabetic";
+
+  for (const t of toppersOf(s)) {
+    if (!t.boxes.length) continue;
+    const pr = cellPixels(p, c, s.x + t.dx, s.y + t.dy, 1, 1, loadAtNose);
+    const pad = Math.max(1.5, c * 0.12);
+    const side = Math.max(6, Math.min(pr.w, pr.h) - pad * 2);
+    const ox = pr.x + (pr.w - side) / 2;
+    const oy = pr.y + (pr.h - side) / 2;
+    const top = t.boxes[t.boxes.length - 1];
+    ctx.globalAlpha = o.dim ? 0.35 : 1;
+    ctx.fillStyle = colors.get(top.stop) || COLORS[0];
+    ctx.fillRect(ox, oy, side, side);
+    ctx.fillStyle = `rgba(0,0,0,${0.2 + 0.15 * Math.min(3, t.boxes.length - 1)})`;
+    ctx.fillRect(ox, oy, side, side);
+    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(ox + 0.5, oy + 0.5, side - 1, side - 1);
+    const mark = t.boxes.length > 1 ? `1×${t.boxes.length}` : "1";
+    let fs = Math.floor(Math.min(side * 0.7, 12));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    while (fs >= 5) {
+      ctx.font = `700 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+      if (ctx.measureText(mark).width <= side - 2) break;
+      fs -= 1;
+    }
+    if (fs >= 5) {
+      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fillText(mark, ox + side / 2 + 0.5, oy + side / 2 + 1);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(mark, ox + side / 2, oy + side / 2);
+    }
+    ctx.textAlign = "start";
+    ctx.textBaseline = "alphabetic";
+  }
   ctx.globalAlpha = 1;
 }
