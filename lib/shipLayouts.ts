@@ -171,7 +171,8 @@ function layoutIronclad(grids: Grid[]): ShipLayout | null {
   ];
   const bodyW = laneW * 2 + aisle;
   const locker = 2;
-  const startX = (bodyW - 5 * locker) / 2;
+  // 13-wide body cannot centre a 10-wide locker row; use a whole-cell start so they share the bay lattice.
+  const startX = Math.floor((bodyW - 5 * locker) / 2);
   for (let i = 0; i < 5; i++) {
     placements.push({ gridIndex: 4 + i, sx: startX + i * locker, sy: 30, viewRot: 90 });
   }
@@ -183,16 +184,41 @@ function layoutIronclad(grids: Grid[]): ShipLayout | null {
 }
 
 function layoutIroncladAssault(grids: Grid[]): ShipLayout | null {
-  if (grids.length !== 2) return null;
-  const laneW = grids[0].rows;
+  // Wiki/API: 2×(20×6×6h) = 1,440 SCU, plus any small grids the data may add.
+  const mains = grids
+    .map((g, i) => ({ g, i }))
+    .filter(({ g }) => g.cols === 20 && g.rows === 6);
+  if (mains.length !== 2) return null;
+  const extras = grids
+    .map((g, i) => ({ g, i }))
+    .filter(({ g }) => !(g.cols === 20 && g.rows === 6));
+  const laneW = mains[0].g.rows;
   const aisle = 1;
+  const bodyW = laneW * 2 + aisle;
+  const length = mains[0].g.cols;
   const placements: GridPlacement[] = [
-    { gridIndex: 0, sx: 0, sy: 0, viewRot: 90 },
-    { gridIndex: 1, sx: laneW + aisle, sy: 0, viewRot: 90 },
+    { gridIndex: mains[0].i, sx: 0, sy: 0, viewRot: 90 },
+    { gridIndex: mains[1].i, sx: laneW + aisle, sy: 0, viewRot: 90 },
   ];
+  if (extras.length) {
+    let sx = 0;
+    let sy = length;
+    let rowH = 0;
+    for (const { g, i } of extras) {
+      const { dw, dh } = displaySize(g, 90);
+      if (sx > 0 && sx + dw > bodyW) {
+        sx = 0;
+        sy += rowH;
+        rowH = 0;
+      }
+      placements.push({ gridIndex: i, sx, sy, viewRot: 90 });
+      sx += dw;
+      rowH = Math.max(rowH, dh);
+    }
+  }
   return finish("ironclad-assault", grids, placements, {
     assumed: "Front ramp at the nose (top). Two 20×6 bays side by side, same as the Ironclad's forward hold.",
-    outline: defaultOutline(laneW * 2 + aisle, grids[0].cols, 5, 2),
+    outline: defaultOutline(bodyW, length, 5, 2),
   });
 }
 

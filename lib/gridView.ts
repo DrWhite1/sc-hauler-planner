@@ -41,8 +41,10 @@ export function shipView(grids: Grid[], shipId: string, cell: number, _loadAtNos
   const minY = Math.min(0, ...ys);
   const maxX = Math.max(layout.width, ...xs);
   const maxY = Math.max(layout.height, ...ys);
-  const originX = EDGE + (-minX) * cell;
-  const originY = LABEL_H + EDGE + (-minY) * cell;
+  // Outline padding can be fractional (e.g. 0.45 cells). Snap the cell-grid
+  // origin to whole pixels so boxes and grid lines stay integer-aligned.
+  const originX = EDGE + Math.ceil(Math.max(0, -minX) * cell);
+  const originY = LABEL_H + EDGE + Math.ceil(Math.max(0, -minY) * cell);
   const panels: PanelPos[] = layout.placements.map((p) => {
     const grid = grids[p.gridIndex];
     const { dw, dh } = displaySize(grid, p.viewRot);
