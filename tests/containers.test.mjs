@@ -36,9 +36,14 @@ for (const max of [1, 2, 4, 8, 16, 24, 32]) {
 }
 
 // Non-standard max sizes round down to a real box size
-assert.equal(largestAllowedContainer(24), 16);
+assert.equal(largestAllowedContainer(20), 16);
 assert.equal(largestAllowedContainer(6), 4);
-assert.deepEqual(boxBreakdown(40, 24), [{ size: 16, count: 2 }, { size: 8, count: 1 }]);
+
+// 24 SCU boxes: used when 24 is the cap, skipped when 32 is allowed
+assert.equal(largestAllowedContainer(24), 24);
+assert.deepEqual(boxBreakdown(40, 24), [{ size: 24, count: 1 }, { size: 16, count: 1 }]);
+assert.deepEqual(boxBreakdown(90, 24), [{ size: 24, count: 3 }, { size: 16, count: 1 }, { size: 2, count: 1 }]);
+assert.deepEqual(boxBreakdown(56, 32), [{ size: 32, count: 1 }, { size: 16, count: 1 }, { size: 8, count: 1 }]);
 
 // Max container: mission value, else ship value (assumed), else 32 (assumed)
 assert.deepEqual(resolveMaxContainer(8, 32), { size: 8, assumed: false });

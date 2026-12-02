@@ -36,7 +36,7 @@ export const SHIPS: Ship[] = [
   { id: "constellation-taurus", name: "Constellation Taurus", scu: 174, maxContainer: 32 },
   // Added Nov 2026. Capacity: Star Citizen Wiki API 4.10.3-LIVE. Max container: FleetYards compare pages and the
   // community cargo grid chart for 4.10.2 (ratjack.net) agree; where they differ from the wiki grid data the two agree with each other.
-  // 24 is not a container the app packs; it is floored to 16 when splitting.
+  // A 24 max splits into 24 SCU boxes (6x2x2 cells), then 16, 8, ...
   { id: "asgard", name: "Asgard", scu: 180, maxContainer: 32 },
   { id: "raft", name: "RAFT", scu: 192, maxContainer: 32 },
   { id: "a2-hercules", name: "A2 Hercules", scu: 216, maxContainer: 32 },
