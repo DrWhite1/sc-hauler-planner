@@ -62,27 +62,33 @@ function usePanelSize() {
   // Callback ref: the panel only exists once a ship is selected, so re-attach when it appears.
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
-  const [viewportH, setViewportH] = useState(800);
+  const [availH, setAvailH] = useState(180);
 
   useEffect(() => {
     if (!el) return;
-    const measure = () => setWidth(Math.floor(el.clientWidth));
+    const measure = () => {
+      setWidth(Math.floor(el.clientWidth));
+      const box = el.getBoundingClientRect();
+      const parentBox = el.parentElement?.getBoundingClientRect();
+      const below = parentBox ? Math.max(0, parentBox.bottom - box.bottom) : 0;
+      const available = Math.floor(window.innerHeight - box.top - below - 16);
+      setAvailH(Math.round(Math.min(1200, Math.max(180, available))));
+    };
     measure();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     ro?.observe(el);
-    const onWin = () => {
-      setViewportH(window.innerHeight);
-      measure();
-    };
-    onWin();
+    ro?.observe(document.body);
+    const onWin = () => measure();
     window.addEventListener("resize", onWin);
+    window.addEventListener("scroll", onWin, true);
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", onWin);
+      window.removeEventListener("scroll", onWin, true);
     };
   }, [el]);
 
-  const maxHeight = Math.round(Math.min(900, Math.max(180, viewportH * 0.6)));
+  const maxHeight = availH;
   return { ref: setEl, width, maxHeight };
 }
 
@@ -454,7 +460,7 @@ export function CargoGrid() {
   const btn = "px-2 py-0.5 rounded border border-elevated text-accent/70 hover:text-accent hover:border-gold/60 disabled:opacity-30 disabled:hover:text-accent/70";
 
   return (
-    <div className="rounded-lg border border-elevated bg-elevated/40 p-4 mt-4">
+    <div className="rounded-lg border border-elevated bg-elevated/40 p-4">
       <div className="flex items-baseline justify-between gap-2 mb-2">
         <h3 className="text-xs font-medium uppercase tracking-wider text-accent/50 truncate">
           Cargo Grid — {selectedShip.name}

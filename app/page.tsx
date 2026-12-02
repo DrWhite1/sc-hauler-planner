@@ -100,7 +100,7 @@ export default function Home() {
         <div className="lg:col-span-3 space-y-3">
           <ShipSelector />
           <LocationSelector />
-          <MissionProgress />
+          <PackingView />
           <VoicePanel />
           <details className="panel">
             <summary className="px-4 py-2.5 text-xs uppercase tracking-wider text-accent/50 cursor-pointer">
@@ -158,8 +158,9 @@ export default function Home() {
             )}
           </div>
 
+          <div className="grid gap-3 lg:grid-cols-5">
           {editing && (
-            <div className="panel p-3 text-sm border-gold/30">
+            <div className="lg:col-span-3 panel p-3 text-sm border-gold/30">
               <h3 className="font-medium mb-2 text-gold text-xs">Edit</h3>
               {/* With stops (legs), the places are chosen per stop below; pickup/dropoff are their summary. */}
               {!(editing.legs && editing.legs.length > 0) && (
@@ -257,13 +258,17 @@ export default function Home() {
             </div>
           )}
 
+            <div className={editing ? "lg:col-span-2 min-w-0" : "lg:col-span-2 lg:col-start-4 min-w-0"}>
+              <MissionProgress />
+            </div>
+          </div>
+
           <div className="grid gap-3 lg:grid-cols-5">
             <div className="lg:col-span-3 space-y-3">
               <RouteView />
               <RouteMap />
             </div>
-            <div className="lg:col-span-2 space-y-3">
-              <PackingView />
+            <div className="lg:col-span-2 min-w-0">
               <CargoGrid />
             </div>
           </div>
